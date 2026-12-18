@@ -29,6 +29,7 @@ hiddenimports = [
     'backend.academic.planner',
     'backend.academic.provider',
     'backend.ai_assistant',
+    'backend.sync_merge',
     'backend.jobs.sync_manager',
     'backend.jobs.downloader_engine',
     'backend.jobs.converter_engine',
