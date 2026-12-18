@@ -116,9 +116,15 @@ class Config:
             Path.home() / "better pesu-acad",
         ]
 
-        # 1. Migrate courses.json
+        # 1. Migrate courses.json ONLY alongside an actual non-empty slides folder
         if not self.courses_json.is_file() or self.courses_json.stat().st_size == 0:
             for root in candidate_roots:
+                candidate_slides = root / "slides"
+                root_has_slides = candidate_slides.is_dir() and any(
+                    p for p in candidate_slides.iterdir() if not p.name.startswith(".")
+                )
+                if not root_has_slides:
+                    continue
                 for candidate in (root / "data" / "courses.json", root / "courses.json"):
                     if candidate.is_file() and candidate.stat().st_size > 0:
                         try:

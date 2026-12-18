@@ -562,8 +562,54 @@ function goToPdfPageIframe(pageNum) {
   }
 }
 
-async function openFile(file, title, breadcrumb, button, initialPage = 1) {
+function resetViewerToEmptyState(message = 'Select a PDF from the library to preview it.') {
+  currentDoc = null;
+  selectedFile?.classList.remove('selected');
+  selectedFile = null;
+  $('pdf-page-controls')?.classList.add('hidden');
+  $('pdf-zoom-controls')?.classList.add('hidden');
+  $('pdf-display-wrap')?.classList.add('hidden');
+  $('study-fullscreen')?.classList.add('hidden');
+  $('btn-pin-page')?.classList.add('hidden');
+  $('btn-page-note')?.classList.add('hidden');
+  $('btn-ask-ai-doc')?.classList.add('hidden');
+  $('bookmark-current')?.classList.add('hidden');
+  $('btn-open-native')?.classList.add('hidden');
+  $('btn-reveal-finder')?.classList.add('hidden');
+  $('btn-save-copy')?.classList.add('hidden');
+  $('pdf-stage')?.classList.add('hidden');
+  $('pdf-viewer')?.classList.add('hidden');
+  const ph = $('viewer-placeholder');
+  if (ph) {
+    ph.classList.remove('hidden');
+    const p = ph.querySelector('p');
+    if (p) p.textContent = message;
+  }
+  $('document-title').textContent = 'Choose a lecture to get started';
+  $('document-path').textContent = 'Browse your courses on the left.';
+}
+
+async function openFile(file, title, breadcrumb, button, initialPage = 1, options = {}) {
   if (!file.path || !String(file.name || file.path).toLowerCase().endsWith('.pdf')) return;
+  const silentMissing = Boolean(options?.silentMissing);
+  const url = fileURL(file.path);
+
+  try {
+    const headRes = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+    if (!headRes.ok) {
+      resetViewerToEmptyState('This slide PDF is not downloaded on this device yet. Click "Sync Selected Semester" or "Wi-Fi Sync" to download it.');
+      if (!silentMissing) {
+        showToast('Slide PDF not found on this device — sync materials to download it.', 'warning');
+      }
+      return;
+    }
+  } catch (_) {
+    if (!silentMissing) {
+      showToast('Could not verify slide PDF.', 'warning');
+    }
+    return;
+  }
+
   if (activeModule !== 'study') {
     switchModule('study');
   }
@@ -597,8 +643,6 @@ async function openFile(file, title, breadcrumb, button, initialPage = 1) {
   syncCurrentPageNoteUI();
   recordRecentFile(file.path, title, breadcrumb);
   saveCurrentViewState();
-
-  const url = fileURL(file.path);
 
   // Cancel previous PDF render tasks & release worker memory cleanly before loading next slide
   pdfLoadGeneration += 1;
@@ -1626,7 +1670,7 @@ async function restoreSavedState() {
       const title = saved.last_title || entry?.title || 'Lecture PDF';
       const crumb = saved.last_breadcrumb || entry?.breadcrumb || '';
       const page = saved.last_page || 1;
-      await openFile(fileObj, title, crumb, null, page);
+      await openFile(fileObj, title, crumb, null, page, { silentMissing: true });
     }
   } catch (err) {
     console.warn('Could not restore saved app state:', err);

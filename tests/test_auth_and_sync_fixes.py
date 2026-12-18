@@ -344,3 +344,26 @@ def test_cgpa_api_and_sync_merge_past_semesters():
             merged["past_semesters"] + [{"credits": 24.0, "sgpa": 9.5}]
         )
         assert cgpa == 9.06
+
+
+def test_config_does_not_seed_orphan_courses_json_without_slides(monkeypatch):
+    from backend.app import create_app
+    from backend.config import Config
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        orphan_root = tmp_path / "orphan_repo"
+        (orphan_root / "data").mkdir(parents=True)
+        (orphan_root / "data" / "courses.json").write_text('{"Sem-3": {}}', encoding="utf-8")
+        (orphan_root / "slides").mkdir(parents=True)
+
+        data_dir = tmp_path / "app_data"
+        monkeypatch.chdir(orphan_root)
+        monkeypatch.setattr("backend.app.is_frozen", lambda: True)
+        cfg = Config(data_dir=data_dir)
+        cfg.courses_json.unlink(missing_ok=True)
+        flask_app = create_app(cfg)
+        client = flask_app.test_client()
+        resp = client.get("/api/courses")
+        assert resp.status_code == 200
+        assert resp.get_json() == {}

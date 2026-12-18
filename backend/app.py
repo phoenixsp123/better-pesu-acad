@@ -28,7 +28,7 @@ from flask import (
     abort
 )
 
-from backend.config import Config, find_libreoffice
+from backend.config import Config, find_libreoffice, is_frozen
 from backend.db import Database, infer_credits_from_code
 from backend.auth.manager import AuthManager
 from backend.academic.attendance import (
@@ -135,13 +135,14 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
 
     def _read_courses_cached() -> dict:
         target_file = None
-        candidates = [
-            config.courses_json,
-            Path.cwd() / "data" / "courses.json",
-            Path.cwd() / "pesu-notes" / "data" / "courses.json",
-            Path(__file__).resolve().parent.parent / "data" / "courses.json",
-            Path(__file__).resolve().parent.parent / "pesu-notes" / "data" / "courses.json",
-        ]
+        candidates = [config.courses_json]
+        if not is_frozen():
+            candidates.extend([
+                Path.cwd() / "data" / "courses.json",
+                Path.cwd() / "pesu-notes" / "data" / "courses.json",
+                Path(__file__).resolve().parent.parent / "data" / "courses.json",
+                Path(__file__).resolve().parent.parent / "pesu-notes" / "data" / "courses.json",
+            ])
         for c in candidates:
             if c.is_file() and c.stat().st_size > 0:
                 target_file = c

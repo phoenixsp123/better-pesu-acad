@@ -11,12 +11,6 @@ datas = [
     (str(here / 'static'), 'static'),
 ]
 
-# Include legacy data/courses.json as template seed if present
-if (here / 'pesu-notes' / 'data' / 'courses.json').is_file():
-    datas.append((str(here / 'pesu-notes' / 'data' / 'courses.json'), 'data'))
-elif (here / 'data' / 'courses.json').is_file():
-    datas.append((str(here / 'data' / 'courses.json'), 'data'))
-
 hiddenimports = [
     'jinja2',
     'werkzeug',
