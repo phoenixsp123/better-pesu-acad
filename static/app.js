@@ -115,7 +115,11 @@ let basePageWidth = 720;
 let basePageHeight = 405;
 let renderedPages = new Set();
 let renderingPages = new Set();
+let activeRenderTasks = new Map();
 let renderDebounceTimer = null;
+let scrollRafPending = false;
+let searchDebounceTimer = null;
+let pdfLoadGeneration = 0;
 
 function updatePdfPageUI() {
   const pageInput = $('pdf-page-input');
@@ -197,6 +201,7 @@ function setPdfZoom(newScale) {
   });
 
   // Re-render visible pages at the new scale
+  cancelAllPdfRenderTasks();
   renderedPages.clear();
   scheduleVisiblePagesRender();
 
@@ -306,9 +311,17 @@ function buildPagePlaceholders() {
   container.appendChild(fragment);
 }
 
+function cancelAllPdfRenderTasks() {
+  for (const task of activeRenderTasks.values()) {
+    try { task?.cancel?.(); } catch (_) {}
+  }
+  activeRenderTasks.clear();
+  renderingPages.clear();
+}
+
 function scheduleVisiblePagesRender() {
   if (renderDebounceTimer) clearTimeout(renderDebounceTimer);
-  renderDebounceTimer = setTimeout(renderVisiblePages, 40);
+  renderDebounceTimer = setTimeout(renderVisiblePages, 45);
 }
 
 async function renderVisiblePages() {
@@ -316,49 +329,68 @@ async function renderVisiblePages() {
   const viewportEl = $('pdf-scroll-viewport');
   if (!viewportEl) return;
 
-  const vpRect = viewportEl.getBoundingClientRect();
-  const buffer = vpRect.height * 1.5;
+  const vpTop = viewportEl.scrollTop;
+  const vpBottom = vpTop + viewportEl.clientHeight;
+  const buffer = Math.max(300, viewportEl.clientHeight * 1.1);
 
   const wrappers = viewportEl.querySelectorAll('.pdf-page-wrapper');
+  const toRender = [];
+
   for (const wrap of wrappers) {
     const pageNum = parseInt(wrap.dataset.page, 10);
     if (wrap.style.display === 'none') continue;
-    const rect = wrap.getBoundingClientRect();
-    const isVisibleOrNear = (rect.bottom >= vpRect.top - buffer) && (rect.top <= vpRect.bottom + buffer);
+    const top = wrap.offsetTop;
+    const bottom = top + wrap.offsetHeight;
+    const isVisibleOrNear = (bottom >= vpTop - buffer) && (top <= vpBottom + buffer);
 
     if (isVisibleOrNear) {
       if (!renderedPages.has(pageNum) && !renderingPages.has(pageNum)) {
-        renderSinglePage(pageNum);
+        toRender.push(pageNum);
       }
-    } else {
-      // Memory cleanup for long documents (e.g. 200+ page combined unit PDFs)
-      if (renderedPages.has(pageNum) && Math.abs(pageNum - currentPdfPage) > 5) {
-        const canvas = wrap.querySelector('canvas');
-        if (canvas) {
-          canvas.remove();
-          renderedPages.delete(pageNum);
-          wrap.classList.add('pdf-page-placeholder');
-          if (!wrap.querySelector('span')) {
-            const span = document.createElement('span');
-            span.textContent = `Slide ${pageNum} / ${totalPdfPages}`;
-            wrap.appendChild(span);
-          }
+    } else if (renderedPages.has(pageNum) && Math.abs(pageNum - currentPdfPage) > 4) {
+      // Aggressive memory & GPU canvas cleanup for large multi-hundred-page PDFs on Windows
+      const canvas = wrap.querySelector('canvas');
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+        canvas.remove();
+        renderedPages.delete(pageNum);
+        wrap.classList.add('pdf-page-placeholder');
+        if (!wrap.querySelector('span')) {
+          const span = document.createElement('span');
+          span.textContent = `Slide ${pageNum} / ${totalPdfPages}`;
+          wrap.appendChild(span);
         }
       }
     }
+  }
+
+  // Prioritize closest pages to currentPdfPage & cap concurrent canvas renders to 2
+  toRender.sort((a, b) => Math.abs(a - currentPdfPage) - Math.abs(b - currentPdfPage));
+  const maxConcurrent = 2;
+  const availableSlots = Math.max(0, maxConcurrent - renderingPages.size);
+  if (availableSlots <= 0 || toRender.length === 0) return;
+
+  const batch = toRender.slice(0, availableSlots);
+  await Promise.all(batch.map(p => renderSinglePage(p)));
+  if (toRender.length > availableSlots && activePdfDoc) {
+    requestAnimationFrame(() => scheduleVisiblePagesRender());
   }
 }
 
 async function renderSinglePage(pageNum) {
   if (renderingPages.has(pageNum) || renderedPages.has(pageNum) || !activePdfDoc) return;
+  const gen = pdfLoadGeneration;
+  const doc = activePdfDoc;
   renderingPages.add(pageNum);
   try {
     const wrap = $(`pdf-page-wrap-${pageNum}`);
-    if (!wrap) return;
+    if (!wrap || gen !== pdfLoadGeneration) return;
 
-    const page = await activePdfDoc.getPage(pageNum);
+    const page = await doc.getPage(pageNum);
+    if (gen !== pdfLoadGeneration) return;
     const viewport = page.getViewport({ scale: pdfZoomScale });
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     let canvas = wrap.querySelector('canvas');
     if (!canvas) {
@@ -376,20 +408,25 @@ async function renderSinglePage(pageNum) {
     wrap.style.width = `${Math.floor(viewport.width)}px`;
     wrap.style.height = `${Math.floor(viewport.height)}px`;
 
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const renderTask = page.render({
       canvasContext: ctx,
       viewport: viewport
     });
+    activeRenderTasks.set(pageNum, renderTask);
 
     await renderTask.promise;
+    if (gen !== pdfLoadGeneration) return;
     renderedPages.add(pageNum);
     wrap.classList.remove('pdf-page-placeholder');
   } catch (err) {
-    console.warn(`Render error page ${pageNum}:`, err);
+    if (err?.name !== 'RenderingCancelledException') {
+      console.warn(`Render error page ${pageNum}:`, err);
+    }
   } finally {
+    activeRenderTasks.delete(pageNum);
     renderingPages.delete(pageNum);
   }
 }
@@ -397,38 +434,47 @@ async function renderSinglePage(pageNum) {
 let isProgrammaticScrolling = false;
 let programmaticScrollTimer = null;
 
-// Scroll Tracking: updates the top counter in real time as the user scrolls
+// Scroll Tracking (rAF-throttled & offsetTop-based to avoid Windows layout reflow stalls)
 function onPdfViewportScroll() {
   if (isProgrammaticScrolling) return;
   if (!activePdfDoc || totalPdfPages <= 1) return;
-  const viewportEl = $('pdf-scroll-viewport');
-  if (!viewportEl) return;
+  if (scrollRafPending) return;
+  scrollRafPending = true;
+  requestAnimationFrame(() => {
+    scrollRafPending = false;
+    if (isProgrammaticScrolling || !activePdfDoc) return;
+    const viewportEl = $('pdf-scroll-viewport');
+    if (!viewportEl) return;
 
-  const vpRect = viewportEl.getBoundingClientRect();
-  const centerY = vpRect.top + (vpRect.height / 2);
+    const centerY = viewportEl.scrollTop + (viewportEl.clientHeight / 2);
+    const wrappers = viewportEl.querySelectorAll('.pdf-page-wrapper');
+    let closestPage = currentPdfPage;
+    let minDiff = Infinity;
 
-  const wrappers = viewportEl.querySelectorAll('.pdf-page-wrapper');
-  let closestPage = currentPdfPage;
-  let minDiff = Infinity;
-
-  for (const wrap of wrappers) {
-    const rect = wrap.getBoundingClientRect();
-    const wrapCenterY = rect.top + (rect.height / 2);
-    const diff = Math.abs(wrapCenterY - centerY);
-    if (diff < minDiff) {
-      minDiff = diff;
-      closestPage = parseInt(wrap.dataset.page, 10);
+    for (const wrap of wrappers) {
+      if (wrap.style.display === 'none') continue;
+      const wrapCenterY = wrap.offsetTop + (wrap.offsetHeight / 2);
+      const diff = Math.abs(wrapCenterY - centerY);
+      if (diff < minDiff) {
+        minDiff = diff;
+        closestPage = parseInt(wrap.dataset.page, 10);
+      } else if (wrap.offsetTop > centerY + viewportEl.clientHeight) {
+        break;
+      }
     }
-  }
 
-  if (closestPage !== currentPdfPage && closestPage >= 1 && closestPage <= totalPdfPages) {
-    currentPdfPage = closestPage;
-    updatePdfPageUI();
-    wrappers.forEach(w => w.classList.toggle('active-page', parseInt(w.dataset.page, 10) === currentPdfPage));
-    saveCurrentViewState();
-  }
+    if (closestPage !== currentPdfPage && closestPage >= 1 && closestPage <= totalPdfPages) {
+      const prevEl = $(`pdf-page-wrap-${currentPdfPage}`);
+      const nextEl = $(`pdf-page-wrap-${closestPage}`);
+      prevEl?.classList.remove('active-page');
+      nextEl?.classList.add('active-page');
+      currentPdfPage = closestPage;
+      updatePdfPageUI();
+      saveCurrentViewState();
+    }
 
-  scheduleVisiblePagesRender();
+    scheduleVisiblePagesRender();
+  });
 }
 
 function goToPdfPage(pageNum) {
@@ -553,6 +599,14 @@ async function openFile(file, title, breadcrumb, button, initialPage = 1) {
   saveCurrentViewState();
 
   const url = fileURL(file.path);
+
+  // Cancel previous PDF render tasks & release worker memory cleanly before loading next slide
+  pdfLoadGeneration += 1;
+  cancelAllPdfRenderTasks();
+  if (activePdfDoc) {
+    try { await activePdfDoc.destroy(); } catch (_) {}
+    activePdfDoc = null;
+  }
 
   // Try Native High-DPI Canvas PDF.js Viewer
   if (window.pdfjsLib) {
@@ -723,7 +777,11 @@ function renderNavigation(query = '') {
   $('file-count').textContent = `${totalFiles} lecture PDFs in your library`;
 }
 
-$('search')?.addEventListener('input', event => renderNavigation(event.target.value));
+$('search')?.addEventListener('input', event => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  const q = event.target.value;
+  searchDebounceTimer = setTimeout(() => renderNavigation(q), 120);
+});
 
 // Fullscreen Focus View (Bulletproof In-App & OS Fullscreen)
 const studyWorkspace = document.querySelector('.workspace');
@@ -3585,7 +3643,7 @@ let lastSyncRunning = false;
 let checkingSyncStatus = false;
 let syncPollingTimer = null;
 
-async function updateSemesterOptions() {
+async function updateSemesterOptions(fastOnly = false) {
   const previous = syncSemester.value;
   syncSemester.disabled = true;
   syncSemester.replaceChildren(new Option('Loading semesters…', ''));
@@ -3593,7 +3651,7 @@ async function updateSemesterOptions() {
   const gpaSelect = $('gpa-semester-select');
 
   try {
-    const response = await fetch('/api/semesters', { cache: 'no-store' });
+    const response = await fetch(fastOnly ? '/api/semesters?fast=1' : '/api/semesters', { cache: 'no-store' });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Semester discovery failed');
 
@@ -3654,7 +3712,7 @@ function updateSyncButtonLabel() {
 }
 
 syncSemester.addEventListener('change', updateSyncButtonLabel);
-updateSemesterOptions();
+updateSemesterOptions(true);
 
 function startSyncPolling() {
   if (syncPollingTimer === null) syncPollingTimer = setInterval(updateSyncStatus, 2000);

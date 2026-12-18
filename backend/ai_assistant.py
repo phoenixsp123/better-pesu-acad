@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import re
+import time
 import urllib.parse
 from collections import Counter
 from datetime import datetime, timedelta
@@ -391,11 +392,16 @@ class SlideAIService:
 
         return docs
 
-    def _extract_pdf_pages(self, abs_path: Path, rel_path: str) -> List[Dict[str, Any]]:
+    def _extract_pdf_pages(
+        self,
+        abs_path: Path,
+        rel_path: str,
+        preloaded: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         if PdfReader is None:
             raise RuntimeError("pypdf is not installed. Run pip install pypdf.")
         stat = abs_path.stat()
-        cached = self.db.get_cached_slide_text(rel_path)
+        cached = preloaded if preloaded is not None else self.db.get_cached_slide_text(rel_path)
         if cached and abs(cached["mtime"] - stat.st_mtime) < 1e-3 and cached["size"] == stat.st_size:
             return cached["pages"]
 
@@ -421,16 +427,28 @@ class SlideAIService:
         if force_refresh:
             self.db.clear_slide_text_cache()
         docs = self.discover_slides(include_combined_duplicates=False)
+        summary_map = {} if force_refresh else self.db.get_slide_index_summary_map()
         indexed_files = 0
         total_pages = 0
         total_chars = 0
         subjects = set()
         for doc in docs:
-            pages = self._extract_pdf_pages(doc["abs_path"], doc["file_path"])
+            rel_path = doc["file_path"]
+            abs_path = doc["abs_path"]
+            stat = abs_path.stat()
+            meta = summary_map.get(rel_path)
+            if meta and abs(meta["mtime"] - stat.st_mtime) < 1e-3 and meta["size"] == stat.st_size:
+                indexed_files += 1
+                total_pages += int(meta.get("page_count") or 0)
+                subjects.add(doc["subject"])
+                continue
+            pages = self._extract_pdf_pages(abs_path, rel_path)
             indexed_files += 1
             total_pages += len(pages)
             total_chars += sum(len(p.get("text", "")) for p in pages)
             subjects.add(doc["subject"])
+            # Yield briefly so Windows GUI event loop never stalls for GIL during bulk indexing
+            time.sleep(0.002)
         return {
             "files_indexed": indexed_files,
             "pages_with_text": total_pages,
@@ -440,16 +458,17 @@ class SlideAIService:
 
     def get_index_stats(self) -> Dict[str, Any]:
         docs = self.discover_slides(include_combined_duplicates=False)
+        summary_map = self.db.get_slide_index_summary_map()
         cached_count = 0
         total_pages = 0
         subjects = sorted({d["subject"] for d in docs})
         semesters = sorted({d["semester"] for d in docs})
         for doc in docs:
             stat = doc["abs_path"].stat()
-            cached = self.db.get_cached_slide_text(doc["file_path"])
+            cached = summary_map.get(doc["file_path"])
             if cached and abs(cached["mtime"] - stat.st_mtime) < 1e-3 and cached["size"] == stat.st_size:
                 cached_count += 1
-                total_pages += cached.get("page_count", 0)
+                total_pages += int(cached.get("page_count") or 0)
         return {
             "total_pdfs": len(docs),
             "cached_pdfs": cached_count,
@@ -509,10 +528,15 @@ class SlideAIService:
         except (TypeError, ValueError):
             cur_page_int = None
 
+        cached_batch = self.db.get_cached_slide_texts_by_paths([d["file_path"] for d in docs])
         doc_pages: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
         total_chars = 0
         for doc in docs:
-            pages = self._extract_pdf_pages(doc["abs_path"], doc["file_path"])
+            pages = self._extract_pdf_pages(
+                doc["abs_path"],
+                doc["file_path"],
+                preloaded=cached_batch.get(doc["file_path"]),
+            )
             if not pages and cur_page_int and doc["file_path"].lower() == cur_norm:
                 pages = [{
                     "page": cur_page_int,

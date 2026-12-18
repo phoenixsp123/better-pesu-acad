@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import socket
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Optional
@@ -116,6 +117,7 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
     app.config["BETTERPESU_CONFIG"] = config
     app.config["BETTERPESU_ALLOW_LAN"] = allow_lan
     app.config["BETTERPESU_PORT"] = server_port
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
 
     # Initialize services
     db = Database(config.db_path)
@@ -125,26 +127,56 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
     academic_provider = AcademicDataProvider(auth_mgr.session, db)
     ai_service = SlideAIService(config, db)
 
+    # Lightweight in-memory caches to prevent repetitive NTFS/SQLite/network stalls on Windows
+    wifi_sync_cache = {"enabled": bool(db.get_setting("wifi_sync_enabled", True))}
+    cached_lo_path = find_libreoffice()
+    courses_cache: dict = {"key": None, "data": None}
+    sem_remote_cache: dict = {"ts": 0.0, "map": {}}
+
+    def _read_courses_cached() -> dict:
+        target_file = None
+        candidates = [
+            config.courses_json,
+            Path.cwd() / "data" / "courses.json",
+            Path.cwd() / "pesu-notes" / "data" / "courses.json",
+            Path(__file__).resolve().parent.parent / "data" / "courses.json",
+            Path(__file__).resolve().parent.parent / "pesu-notes" / "data" / "courses.json",
+        ]
+        for c in candidates:
+            if c.is_file() and c.stat().st_size > 0:
+                target_file = c
+                break
+        if not target_file:
+            return {}
+        stat = target_file.stat()
+        key = (str(target_file), stat.st_mtime_ns, stat.st_size)
+        if courses_cache["key"] == key and courses_cache["data"] is not None:
+            return courses_cache["data"]
+        with open(target_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        courses_cache["key"] = key
+        courses_cache["data"] = data
+        return data
+
     def is_local_request() -> bool:
-        """Validate local origin, while permitting Wi-Fi phone companion sync endpoints when enabled."""
+        """Validate local origin fast without opening SQLite on every localhost static/API request."""
         if allow_lan:
+            return True
+        if request.remote_addr in ("127.0.0.1", "::1", "localhost"):
+            host = request.host.split(":")[0].strip("[]").lower()
+            if host not in ("localhost", "127.0.0.1", "::1"):
+                return False
+            origin = request.headers.get("Origin")
+            if origin:
+                parsed = urlsplit(origin)
+                if parsed.scheme not in ("http", "https") or parsed.netloc != request.host:
+                    return False
             return True
         path = request.path or ""
         is_mobile_sync_route = path.startswith("/api/mobile/") or path.startswith("/files/")
-        wifi_enabled = bool(db.get_setting("wifi_sync_enabled", True))
-        if is_mobile_sync_route and wifi_enabled and not request.headers.get("Origin"):
+        if is_mobile_sync_route and wifi_sync_cache["enabled"] and not request.headers.get("Origin"):
             return True
-        if request.remote_addr not in ("127.0.0.1", "::1", "localhost"):
-            return False
-        host = request.host.split(":")[0].strip("[]").lower()
-        if host not in ("localhost", "127.0.0.1", "::1"):
-            return False
-        origin = request.headers.get("Origin")
-        if origin:
-            parsed = urlsplit(origin)
-            if parsed.scheme not in ("http", "https") or parsed.netloc != request.host:
-                return False
-        return True
+        return False
 
     @app.before_request
     def check_origin():
@@ -159,12 +191,11 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
     # --- System & Status ---
     @app.get("/api/system/status")
     def system_status():
-        lo_path = find_libreoffice()
         return jsonify({
             "app_name": "Better PESU Acad",
             "version": "2.0.0",
-            "libreoffice_available": lo_path is not None,
-            "libreoffice_path": lo_path,
+            "libreoffice_available": cached_lo_path is not None,
+            "libreoffice_path": cached_lo_path,
             "data_directory": str(config.data_dir),
             "slides_directory": str(config.slides_dir),
             "db_path": str(config.db_path),
@@ -273,24 +304,8 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
     # --- Courses & Slides Endpoints ---
     @app.get("/api/courses")
     def courses():
-        target_file = None
-        candidates = [
-            config.courses_json,
-            Path.cwd() / "data" / "courses.json",
-            Path.cwd() / "pesu-notes" / "data" / "courses.json",
-            Path(__file__).resolve().parent.parent / "data" / "courses.json",
-            Path(__file__).resolve().parent.parent / "pesu-notes" / "data" / "courses.json",
-        ]
-        for c in candidates:
-            if c.is_file() and c.stat().st_size > 0:
-                target_file = c
-                break
-
-        if not target_file:
-            return jsonify({})
         try:
-            with open(target_file, "r", encoding="utf-8") as f:
-                return jsonify(json.load(f))
+            return jsonify(_read_courses_cached())
         except Exception as e:
             logger.error("Could not read courses.json: %s", e)
             return jsonify({"error": "Could not read courses catalog."}), 500
@@ -298,35 +313,21 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
     @app.get("/api/semesters")
     def list_semesters():
         try:
-            # First check from local courses.json
-            local_sems = []
-            candidates = [
-                config.courses_json,
-                Path.cwd() / "data" / "courses.json",
-                Path.cwd() / "pesu-notes" / "data" / "courses.json",
-            ]
-            for c in candidates:
-                if c.is_file() and c.stat().st_size > 0:
-                    try:
-                        with open(c, "r", encoding="utf-8") as f:
-                            data = json.load(f)
-                            local_sems = list(data.keys())
-                            break
-                    except Exception:
-                        pass
+            fast_only = request.args.get("fast") in ("1", "true", "yes")
+            local_data = _read_courses_cached()
+            local_sems = list(local_data.keys()) if isinstance(local_data, dict) else []
 
-            # If user has an active session, also query PESU Academy
-            pesu_sems = []
-            pesu_map = {}
-            if auth_mgr.is_session_valid():
+            pesu_map = dict(sem_remote_cache["map"]) if (time.monotonic() - sem_remote_cache["ts"]) < 300.0 else {}
+            if not fast_only and not pesu_map and auth_mgr.is_session_valid():
                 try:
                     downloader = sync_mgr.downloader
                     pesu_map = downloader.get_semesters()
-                    pesu_sems = list(pesu_map.keys())
+                    sem_remote_cache["map"] = dict(pesu_map)
+                    sem_remote_cache["ts"] = time.monotonic()
                 except Exception as e:
                     logger.warning("Could not fetch semesters from PESU: %s", e)
 
-            # Merge uniquely
+            pesu_sems = list(pesu_map.keys())
             all_sems = sorted(list(set(local_sems + pesu_sems)))
             return jsonify({
                 "semesters": all_sems,
@@ -361,7 +362,13 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
         target = resolve_slide_file(filename)
         if not target:
             return jsonify({"error": "File not found"}), 404
-        return send_from_directory(target.parent, target.name, as_attachment=False)
+        return send_from_directory(
+            target.parent,
+            target.name,
+            as_attachment=False,
+            conditional=True,
+            max_age=3600,
+        )
 
     @app.get("/files/download/<path:filename>")
     def download_file(filename: str):
@@ -1469,6 +1476,8 @@ def create_app(config: Optional[Config] = None, allow_lan: bool = False, server_
         p = request.get_json(silent=True) or {}
         for k, v in p.items():
             db.set_setting(k, v)
+            if k == "wifi_sync_enabled":
+                wifi_sync_cache["enabled"] = bool(v)
         return jsonify({"message": "Settings saved."})
 
     @app.post("/api/migrate/localstorage")

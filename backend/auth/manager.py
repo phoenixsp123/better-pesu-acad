@@ -61,6 +61,8 @@ class AuthManager:
         self.session.headers.update(WEB_HEADERS)
         self._pending_username: str = ""
         self._pending_password: str = ""
+        self._session_check_ts: float = 0.0
+        self._session_check_valid: Optional[bool] = None
         self._load_saved_session()
 
     def _load_saved_session(self) -> bool:
@@ -78,6 +80,8 @@ class AuthManager:
 
     def save_session(self) -> None:
         """Persist session cookies into user data directory."""
+        self._session_check_ts = time.monotonic()
+        self._session_check_valid = True
         try:
             self.session_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = str(self.session_file) + ".part"
@@ -92,6 +96,8 @@ class AuthManager:
         self.session.cookies.clear()
         self._pending_username = ""
         self._pending_password = ""
+        self._session_check_ts = 0.0
+        self._session_check_valid = False
         if self.session_file.is_file():
             try:
                 self.session_file.unlink()
@@ -120,7 +126,7 @@ class AuthManager:
             r = self.session.get(
                 f"{PESU_ACADEMY}/s/studentProfilePESU",
                 headers=WEB_HEADERS,
-                timeout=10,
+                timeout=5,
                 allow_redirects=False
             )
             if self._is_authenticated_response(r):
@@ -129,11 +135,22 @@ class AuthManager:
         except Exception:
             return None
 
-    def is_session_valid(self) -> bool:
-        """Verify whether the current session cookies can access PESU Academy."""
+    def is_session_valid(self, force: bool = False) -> bool:
+        """Verify whether the current session cookies can access PESU Academy (with short TTL cache)."""
         if not self.session.cookies:
+            self._session_check_valid = False
             return False
-        return self._fetch_verified_profile_page() is not None
+        now = time.monotonic()
+        if (
+            not force
+            and self._session_check_valid is not None
+            and (now - self._session_check_ts) < 45.0
+        ):
+            return self._session_check_valid
+        valid = self._fetch_verified_profile_page() is not None
+        self._session_check_valid = valid
+        self._session_check_ts = now
+        return valid
 
     def _finalize_authenticated_session(
         self,

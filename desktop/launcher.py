@@ -45,6 +45,11 @@ class ServerThread(threading.Thread):
     def __init__(self, app, host: str, port: int):
         super().__init__(daemon=True, name="BetterPESU-FlaskServer")
         self.server = make_server(host, port, app, threaded=True)
+        # Increase listen backlog & ensure worker threads don't block shutdown on Windows
+        self.server.request_queue_size = 64
+        self.server.daemon_threads = True
+        self.server.allow_reuse_address = True
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
         self.host = host
         self.port = port
         self.url = f"http://127.0.0.1:{port}"
@@ -65,28 +70,36 @@ class DesktopBridge:
         self.launcher = launcher
 
     def send_notification(self, title: str, message: str) -> bool:
-        """Trigger native OS desktop notification."""
-        try:
-            if sys.platform == "darwin":
-                script = f'display notification "{message}" with title "{title}"'
-                subprocess.run(["osascript", "-e", script], check=False, timeout=3)
-                return True
-            elif sys.platform == "win32":
-                ps_script = f"""
-                [reflection.assembly]::loadwithpartialname('System.Windows.Forms') | Out-Null
-                $notify = new-object system.windows.forms.notifyicon
-                $notify.icon = [system.drawing.systemicons]::Information
-                $notify.visible = $true
-                $notify.showballoontip(10, '{title}', '{message}', [system.windows.forms.tooltipicon]::Info)
-                """
-                subprocess.run(["powershell", "-Command", ps_script], check=False, timeout=5)
-                return True
-            else:
-                subprocess.run(["notify-send", title, message], check=False, timeout=3)
-                return True
-        except Exception as e:
-            logger.warning("Could not send system notification: %s", e)
-            return False
+        """Trigger native OS desktop notification asynchronously so Windows GUI never blocks."""
+        def _dispatch():
+            try:
+                if sys.platform == "darwin":
+                    script = f'display notification "{message}" with title "{title}"'
+                    subprocess.run(["osascript", "-e", script], check=False, timeout=3)
+                elif sys.platform == "win32":
+                    safe_title = str(title or "").replace("'", "''")
+                    safe_msg = str(message or "").replace("'", "''")
+                    ps_script = f"""
+                    [reflection.assembly]::loadwithpartialname('System.Windows.Forms') | Out-Null
+                    $notify = new-object system.windows.forms.notifyicon
+                    $notify.icon = [system.drawing.systemicons]::Information
+                    $notify.visible = $true
+                    $notify.showballoontip(10, '{safe_title}', '{safe_msg}', [system.windows.forms.tooltipicon]::Info)
+                    """
+                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-Command", ps_script],
+                        check=False,
+                        timeout=5,
+                        creationflags=creationflags,
+                    )
+                else:
+                    subprocess.run(["notify-send", title, message], check=False, timeout=3)
+            except Exception as e:
+                logger.warning("Could not send system notification: %s", e)
+
+        threading.Thread(target=_dispatch, daemon=True, name="BetterPESU-Notify").start()
+        return True
 
     def get_system_info(self) -> Dict[str, Any]:
         return {
@@ -303,6 +316,13 @@ class DesktopApp:
             return None
 
     def start(self, debug: bool = False):
+        import inspect
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                pass
         try:
             import webview
         except ImportError:
@@ -317,7 +337,7 @@ class DesktopApp:
         start_lan_discovery_responder(self.app)
 
         # 2. Wait briefly for server ready
-        time.sleep(0.3)
+        time.sleep(0.15)
 
         # 3. Create pywebview window
         title = "Better PESU Acad"
@@ -338,12 +358,24 @@ class DesktopApp:
         def on_closed():
             logger.info("Main window closed. Exiting application.")
             if self.server_thread:
-                self.server_thread.shutdown()
+                threading.Thread(
+                    target=self.server_thread.shutdown,
+                    daemon=True,
+                    name="BetterPESU-Shutdown",
+                ).start()
 
         self.window.events.closed += on_closed
 
-        # 4. Start GUI event loop
-        webview.start(debug=debug)
+        # 4. Start GUI event loop with persistent cache storage when supported
+        start_kwargs: Dict[str, Any] = {"debug": debug}
+        try:
+            if "storage_path" in inspect.signature(webview.start).parameters:
+                cache_dir = self.config.data_dir / "webview_cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                start_kwargs["storage_path"] = str(cache_dir)
+        except Exception:
+            pass
+        webview.start(**start_kwargs)
 
 
 def main():

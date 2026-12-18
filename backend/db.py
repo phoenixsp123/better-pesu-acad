@@ -38,14 +38,18 @@ class Database:
         self._migrate_schema()
 
     def get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 30000")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA cache_size = -16000")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
 
     def _init_schema(self) -> None:
         with self.get_connection() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
             cursor = conn.cursor()
             cursor.executescript("""
                 CREATE TABLE IF NOT EXISTS student_profile (
@@ -982,6 +986,37 @@ class Database:
             return out
 
     # --- Slide Text Cache (for AI Slides Q&A) ---
+    def get_slide_index_summary_map(self) -> Dict[str, Dict[str, Any]]:
+        """Lightweight metadata-only index lookup (avoids parsing multi-MB pages_json blobs)."""
+        with self.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT file_path, mtime, size, page_count FROM slide_text_cache"
+            ).fetchall()
+            return {r["file_path"]: dict(r) for r in rows}
+
+    def get_cached_slide_texts_by_paths(self, file_paths: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-load cached slide text records for a list of paths in one SQLite round-trip."""
+        clean = [fp for fp in file_paths if fp]
+        if not clean:
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        with self.get_connection() as conn:
+            for start in range(0, len(clean), 400):
+                chunk = clean[start:start + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM slide_text_cache WHERE file_path IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    data = dict(row)
+                    try:
+                        data["pages"] = json.loads(data.get("pages_json") or "[]")
+                    except Exception:
+                        data["pages"] = []
+                    out[data["file_path"]] = data
+        return out
+
     def get_cached_slide_text(self, file_path: str) -> Optional[Dict[str, Any]]:
         with self.get_connection() as conn:
             row = conn.execute(
