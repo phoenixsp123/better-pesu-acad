@@ -49,6 +49,8 @@ class AuthResult:
     message: str
     profile: Optional[Dict[str, Any]] = None
     session_cookies: Optional[Dict[str, str]] = None
+    requires_otp: bool = False
+    otp_target: Optional[str] = None
 
 
 class AuthManager:
@@ -57,6 +59,8 @@ class AuthManager:
         self.db = db
         self.session = requests.Session()
         self.session.headers.update(WEB_HEADERS)
+        self._pending_username: str = ""
+        self._pending_password: str = ""
         self._load_saved_session()
 
     def _load_saved_session(self) -> bool:
@@ -86,6 +90,8 @@ class AuthManager:
     def clear_session(self) -> None:
         """Wipe cookies, saved session file, and profile records."""
         self.session.cookies.clear()
+        self._pending_username = ""
+        self._pending_password = ""
         if self.session_file.is_file():
             try:
                 self.session_file.unlink()
@@ -93,21 +99,78 @@ class AuthManager:
                 pass
         self.db.clear_profile()
 
-    def is_session_valid(self) -> bool:
-        """Verify whether the current session cookies can access PESU Academy."""
-        if not self.session.cookies:
+    @staticmethod
+    def _is_authenticated_response(response: requests.Response) -> bool:
+        """Return True only if response represents an authenticated PESU Academy page."""
+        if response.status_code != 200:
             return False
+        text = response.text or ""
+        url = (response.url or "").lower()
+        if "sessionexpired" in url or "sessionexpired" in text.lower():
+            return False
+        if "j_spring_security_check" in text:
+            return False
+        if 'name="j_username"' in text or "name='j_username'" in text or 'id="j_scriptusername"' in text:
+            return False
+        return True
+
+    def _fetch_verified_profile_page(self) -> Optional[requests.Response]:
+        """Verify active session against studentProfilePESU without following login redirects."""
         try:
             r = self.session.get(
                 f"{PESU_ACADEMY}/s/studentProfilePESU",
                 headers=WEB_HEADERS,
-                timeout=8,
+                timeout=10,
                 allow_redirects=False
             )
-            # 200 with HTML containing student info indicates active session; 302 to login indicates expired
-            return r.status_code == 200 and "j_spring_security_check" not in r.text
+            if self._is_authenticated_response(r):
+                return r
+            return None
         except Exception:
+            return None
+
+    def is_session_valid(self) -> bool:
+        """Verify whether the current session cookies can access PESU Academy."""
+        if not self.session.cookies:
             return False
+        return self._fetch_verified_profile_page() is not None
+
+    def _finalize_authenticated_session(
+        self,
+        username: str,
+        password: str,
+        profile_html: str,
+        fetch_profile: bool = True
+    ) -> AuthResult:
+        """Persist verified session and optionally sync profile details."""
+        self._pending_username = ""
+        self._pending_password = ""
+        self.save_session()
+
+        profile_data = None
+        if fetch_profile:
+            profile_data = self.fetch_profile_mobile(username, password) if password else None
+            if not profile_data:
+                profile_data = self._parse_profile_from_web(profile_html, username)
+            if profile_data:
+                self.db.save_profile(profile_data)
+
+        return AuthResult(
+            success=True,
+            message="Successfully authenticated with PESU Academy.",
+            profile=profile_data
+        )
+
+    def _discard_failed_session(self) -> None:
+        """Clear unauthenticated session cookies so failed logins cannot persist."""
+        self.session.cookies.clear()
+        self._pending_username = ""
+        self._pending_password = ""
+        if self.session_file.is_file():
+            try:
+                self.session_file.unlink()
+            except OSError:
+                pass
 
     def authenticate_direct(
         self,
@@ -117,17 +180,36 @@ class AuthManager:
     ) -> AuthResult:
         """
         Authenticate with PESU Academy using credentials.
-        Returns AuthResult indicating success/failure.
+        Explicitly verifies that the resulting session can access authenticated pages.
         """
         if not username or not password:
             return AuthResult(success=False, message="Username and password are required.")
 
         try:
+            # Start from a clean cookie jar so stale cookies cannot mask auth failures
+            self.session.cookies.clear()
+            self._pending_username = ""
+            self._pending_password = ""
+
+            # Form login should behave like a normal browser navigation, not an AJAX call
+            form_get_headers = {
+                "User-Agent": WEB_HEADERS["User-Agent"],
+                "Referer": f"{PESU_ACADEMY}/",
+                "X-Requested-With": None,
+            }
+            form_post_headers = {
+                "User-Agent": WEB_HEADERS["User-Agent"],
+                "Referer": f"{PESU_ACADEMY}/",
+                "Origin": PESU_HOST,
+                "X-Requested-With": None,
+            }
+
             # 1. Fetch CSRF token from login page
-            init_res = self.session.get(f"{PESU_ACADEMY}/", timeout=12)
+            init_res = self.session.get(f"{PESU_ACADEMY}/", headers=form_get_headers, timeout=12)
             soup = BeautifulSoup(init_res.text, "html.parser")
             csrf_elem = soup.find("input", {"name": "_csrf"})
             if not csrf_elem or not csrf_elem.get("value"):
+                self._discard_failed_session()
                 return AuthResult(success=False, message="Could not retrieve CSRF security token from PESU Academy.")
             csrf = csrf_elem["value"]
 
@@ -139,39 +221,146 @@ class AuthManager:
                     "j_password": password,
                     "_csrf": csrf,
                 },
+                headers=form_post_headers,
                 timeout=15,
                 allow_redirects=True
             )
 
-            # Check if login page was redisplayed
-            if "j_username" in login_res.text and ("Invalid Username/Password" in login_res.text or "login" in login_res.url):
+            # 3. Check if PESU Academy triggered post-password 2FA OTP verification
+            otp_match = re.search(r"openPostPasswordOtpModal\(\s*['\"]([^'\"]*)['\"]\s*\)", login_res.text)
+            if otp_match or "openPostPasswordOtpModal(" in login_res.text:
+                target = otp_match.group(1).strip() if otp_match else ""
+                self._pending_username = username
+                self._pending_password = password
+                msg = (
+                    f"Password verified. Enter the OTP sent to {target}."
+                    if target
+                    else "Password verified. Enter the OTP sent to your registered email/mobile."
+                )
+                return AuthResult(
+                    success=False,
+                    message=msg,
+                    requires_otp=True,
+                    otp_target=target
+                )
+
+            # 4. Check explicit login error indicators (e.g. showError('Invalid username or password.'))
+            err_match = re.search(r"showError\(\s*['\"]([^'\"]+)['\"]\s*\)", login_res.text)
+            if err_match:
+                self._discard_failed_session()
+                return AuthResult(success=False, message=err_match.group(1))
+
+            if (
+                "Invalid Username/Password" in login_res.text
+                or "j_spring_security_check" in login_res.text
+                or 'name="j_username"' in login_res.text
+                or "name='j_username'" in login_res.text
+                or "sessionexpired" in (login_res.url or "").lower()
+                or "login" in (login_res.url or "").lower()
+            ):
+                self._discard_failed_session()
                 return AuthResult(success=False, message="Invalid PESU username or password.")
 
-            self.save_session()
+            # 5. Mandatory verification: confirm the session can actually access studentProfilePESU
+            profile_res = self._fetch_verified_profile_page()
+            if profile_res is None:
+                self._discard_failed_session()
+                return AuthResult(
+                    success=False,
+                    message="PESU Academy login could not be verified. Please check your username and password."
+                )
 
-            profile_data = None
-            if fetch_profile:
-                # 3. Retrieve profile details via mobile dispatcher API or profile HTML
-                profile_data = self.fetch_profile_mobile(username, password)
-                if not profile_data:
-                    profile_data = self._parse_profile_from_web(login_res.text, username)
-                if profile_data:
-                    self.db.save_profile(profile_data)
-
-            return AuthResult(
-                success=True,
-                message="Successfully authenticated with PESU Academy.",
-                profile=profile_data
+            return self._finalize_authenticated_session(
+                username=username,
+                password=password,
+                profile_html=profile_res.text,
+                fetch_profile=fetch_profile
             )
 
         except requests.exceptions.Timeout:
+            self._discard_failed_session()
             return AuthResult(success=False, message="Connection timed out while contacting PESU Academy.")
         except requests.exceptions.RequestException as e:
             logger.error("Network error during login: %s", type(e).__name__)
+            self._discard_failed_session()
             return AuthResult(success=False, message="Network error. Please check your internet connection.")
         except Exception as e:
             logger.exception("Unexpected error during login")
+            self._discard_failed_session()
             return AuthResult(success=False, message=f"Authentication error: {str(e)}")
+
+    def verify_post_login_otp(self, otp: str, fetch_profile: bool = True) -> AuthResult:
+        """Complete PESU Academy post-password OTP verification when prompted."""
+        clean_otp = (otp or "").strip()
+        if not clean_otp:
+            return AuthResult(success=False, message="Please enter the OTP.", requires_otp=True)
+        if not self.session.cookies:
+            return AuthResult(success=False, message="Login session expired. Please log in again.")
+
+        try:
+            res = self.session.get(
+                f"{PESU_ACADEMY}/authUser/verifyPostLoginOtp",
+                params={"otp": clean_otp},
+                headers={
+                    "User-Agent": WEB_HEADERS["User-Agent"],
+                    "Referer": f"{PESU_ACADEMY}/",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+                timeout=15
+            )
+            data = res.json()
+            if data.get("status") != "success":
+                msg = data.get("otpMessage") or data.get("message") or "Invalid OTP."
+                return AuthResult(success=False, message=msg, requires_otp=True)
+
+            redirect_url = data.get("redirectUrl")
+            if redirect_url:
+                target_url = redirect_url if redirect_url.startswith("http") else f"{PESU_HOST}{redirect_url}"
+                try:
+                    self.session.get(
+                        target_url,
+                        headers={"User-Agent": WEB_HEADERS["User-Agent"], "X-Requested-With": None},
+                        timeout=15
+                    )
+                except Exception:
+                    pass
+
+            profile_res = self._fetch_verified_profile_page()
+            if profile_res is None:
+                self._discard_failed_session()
+                return AuthResult(
+                    success=False,
+                    message="OTP succeeded, but PESU Academy session could not be verified. Please log in again."
+                )
+
+            return self._finalize_authenticated_session(
+                username=self._pending_username,
+                password=self._pending_password,
+                profile_html=profile_res.text,
+                fetch_profile=fetch_profile
+            )
+        except Exception as e:
+            logger.warning("Post-login OTP verification error: %s", e)
+            return AuthResult(success=False, message="OTP verification failed. Please try again.", requires_otp=True)
+
+    def resend_post_login_otp(self) -> Dict[str, Any]:
+        """Request a new post-password OTP from PESU Academy."""
+        if not self.session.cookies:
+            return {"status": "error", "message": "Login session expired. Please log in again."}
+        try:
+            res = self.session.get(
+                f"{PESU_ACADEMY}/authUser/resendPostLoginOtp",
+                headers={
+                    "User-Agent": WEB_HEADERS["User-Agent"],
+                    "Referer": f"{PESU_ACADEMY}/",
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+                timeout=12
+            )
+            return res.json()
+        except Exception as e:
+            logger.warning("Could not resend post-login OTP: %s", e)
+            return {"status": "error", "message": "Unable to resend OTP."}
 
     def fetch_profile_mobile(self, username: str, password: str) -> Optional[Dict[str, Any]]:
         """
@@ -244,8 +433,12 @@ class AuthManager:
         name_tag = soup.find(id="studentName") or soup.find(class_="user-profile-name")
         name = name_tag.get_text(strip=True) if name_tag else fallback_username
 
-        srn_tag = soup.find(id="studentSRN") or soup.find(text=re.compile(r"PES\dUG\d\d[A-Z]{2}\d{3}"))
-        raw_srn = srn_tag.strip() if srn_tag and isinstance(srn_tag, str) else fallback_username
+        srn_tag = soup.find(id="studentSRN") or soup.find(string=re.compile(r"PES\d(?:UG|PG)\d\d[A-Z]{2}\d{3}", re.IGNORECASE))
+        if srn_tag is not None:
+            raw_srn = srn_tag.get_text(strip=True) if hasattr(srn_tag, "get_text") else str(srn_tag).strip()
+        else:
+            raw_srn = fallback_username
+        raw_srn = raw_srn or fallback_username
         srn = re.sub(r'^(?:SRN\s*:\s*|Roll\s*:\s*)', '', raw_srn, flags=re.IGNORECASE).strip()
 
         # Look for PRN pattern

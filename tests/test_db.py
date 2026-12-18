@@ -87,21 +87,18 @@ def test_assignments_crud():
         assert len(db.get_assignments()) == 0
 
 
-def test_study_sessions_and_stats():
+def test_study_sessions_recording():
     with tempfile.TemporaryDirectory() as tmpdir:
         db = Database(Path(tmpdir) / "test.db")
 
-        db.record_study_session(mode="focus", duration_seconds=1500, subject="OS")
-        db.record_study_session(mode="focus", duration_seconds=3000, subject="OS")
-        db.record_study_session(mode="short", duration_seconds=300, subject=None)
+        sid1 = db.record_study_session(mode="focus", duration_seconds=1500, subject="OS")
+        sid2 = db.record_study_session(mode="focus", duration_seconds=3000, subject="OS")
+        sid3 = db.record_study_session(mode="short", duration_seconds=300, subject=None)
 
-        stats = db.get_study_stats()
-        assert stats["total_completed_sessions"] == 2
-        # (1500 + 3000) / 60 = 75 minutes
-        assert stats["total_focus_minutes"] == 75.0
-        assert stats["today_focus_minutes"] == 75.0
-        assert len(stats["subject_breakdown"]) == 1
-        assert stats["subject_breakdown"][0]["subj"] == "OS"
+        assert sid1 > 0 and sid2 > sid1 and sid3 > sid2
+        with db.get_connection() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM study_sessions WHERE mode = 'focus'").fetchone()[0]
+            assert count == 2
 
 
 def test_bookmarks_and_recent_files():

@@ -92,17 +92,17 @@ class GradeCalculator:
     ) -> Dict[str, Any]:
         """
         CIE (Continuous Internal Evaluation) calculation.
-        PESU scheme: ISA 1 and ISA 2 total is 45 marks, Assignment/Lab is 5 marks.
+        PESU scheme: ISA 1 and ISA 2 contribute 20 marks each (40 marks), Assignment contributes 10 marks.
         Total CIE is out of 50 marks.
         """
         if isa1_max == 45.0 or isa2_max in (None, 0.0):
-            c_isa = (isa1 / isa1_max * 45.0) if isa1_max > 0 else 0.0
+            c_isa = (isa1 / isa1_max * 40.0) if isa1_max > 0 else 0.0
         else:
-            c1 = (isa1 / isa1_max * 22.5) if isa1_max > 0 else 0.0
-            c2 = (isa2 / isa2_max * 22.5) if (isa2_max and isa2_max > 0) else 0.0
-            c_isa = min(45.0, c1 + c2)
+            c1 = (isa1 / isa1_max * 20.0) if isa1_max > 0 else 0.0
+            c2 = (isa2 / isa2_max * 20.0) if (isa2_max and isa2_max > 0) else 0.0
+            c_isa = min(40.0, c1 + c2)
 
-        asg_contrib = (assignment / assignment_max * 5.0) if assignment_max > 0 else 0.0
+        asg_contrib = (assignment / assignment_max * 10.0) if assignment_max > 0 else 0.0
         total_obtained = round(min(max_marks, c_isa + asg_contrib), 2)
         pct = (total_obtained / max_marks * 100.0) if max_marks > 0 else 0.0
         return {

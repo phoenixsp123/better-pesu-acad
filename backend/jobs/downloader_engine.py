@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -78,12 +78,31 @@ class DownloaderEngine:
         self.metadata_file = Path(metadata_file)
         self.slides_dir.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _ensure_authenticated_response(response: requests.Response) -> None:
+        if response.status_code in (401, 403):
+            raise PermissionError("PESU Academy session expired. Please sign in again.")
+        text = response.text or ""
+        url = (response.url or "").lower()
+        if (
+            "sessionexpired" in url
+            or "sessionexpired" in text.lower()
+            or "j_spring_security_check" in text
+            or 'name="j_username"' in text
+        ):
+            raise PermissionError("PESU Academy session expired. Please sign in again.")
+
     def get_csrf(self) -> str:
         r = self.session.get(f"{PESU_ACADEMY}/s/studentProfilePESU", headers=WEB_HEADERS, timeout=15)
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         soup = BeautifulSoup(r.text, "html.parser")
         meta = soup.find("meta", {"name": "csrf-token"})
         if meta and meta.get("content"):
             return meta["content"]
+        inp = soup.find("input", {"name": "_csrf"})
+        if inp and inp.get("value"):
+            return inp["value"]
         return ""
 
     def get_semesters(self) -> Dict[str, str]:
@@ -91,7 +110,7 @@ class DownloaderEngine:
         now_ms = int(time.time() * 1000)
         # Touch courses shell first
         try:
-            self.session.get(
+            r_shell = self.session.get(
                 ADMIN_URL,
                 headers=WEB_HEADERS,
                 params={
@@ -105,6 +124,9 @@ class DownloaderEngine:
                 },
                 timeout=15
             )
+            self._ensure_authenticated_response(r_shell)
+        except PermissionError:
+            raise
         except Exception as e:
             logger.warning("Shell warmup error: %s", e)
 
@@ -114,6 +136,8 @@ class DownloaderEngine:
             params={"_": now_ms},
             timeout=15
         )
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         try:
             data = r.json()
             soup = BeautifulSoup(data, "html.parser")
@@ -143,6 +167,8 @@ class DownloaderEngine:
             headers={**WEB_HEADERS, "X-CSRF-TOKEN": csrf},
             timeout=20
         )
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         subjects = []
         soup = BeautifulSoup(r.text, "html.parser")
         for row in soup.find_all("tr", id=True):
@@ -170,6 +196,8 @@ class DownloaderEngine:
             },
             timeout=20
         )
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         units = []
         soup = BeautifulSoup(r.text, "html.parser")
         for a in soup.find_all("a", onclick=True):
@@ -197,6 +225,8 @@ class DownloaderEngine:
             },
             timeout=20
         )
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         classes: Dict[str, Any] = {}
         soup = BeautifulSoup(r.text, "html.parser")
         for td in soup.find_all("td", onclick=True):
@@ -243,13 +273,15 @@ class DownloaderEngine:
             },
             timeout=20
         )
+        self._ensure_authenticated_response(r)
+        r.raise_for_status()
         return r.text
 
     def _save_from_link(self, link: str, folder: Path, stem: str) -> Dict[str, Any]:
         q = parse_qs(urlparse(link).query)
         disp = unquote(q.get("response-content-disposition", [""])[0])
-        m = re.search(r'filename="([^"]+)"', disp)
-        ext = os.path.splitext(m.group(1) if m else urlparse(link).path)[1] or ".bin"
+        m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', disp, re.IGNORECASE)
+        ext = os.path.splitext(m.group(1).strip() if m else urlparse(link).path)[1] or ".bin"
         filename = stem + ext
         target_path = folder / filename
 
@@ -257,10 +289,11 @@ class DownloaderEngine:
         if existing:
             return existing
 
+        same_host = urlparse(link).netloc.lower() == urlparse(PESU_HOST).netloc.lower()
         # Retry transient download failures
         for attempt in range(3):
             try:
-                f = requests.get(link, timeout=45)
+                f = self.session.get(link, timeout=45) if same_host else requests.get(link, timeout=45)
                 f.raise_for_status()
                 write_file_safely(target_path, f.content)
                 return {"status": "saved", "filename": filename, "path": str(target_path)}
@@ -271,6 +304,23 @@ class DownloaderEngine:
                 time.sleep(1.0 * (attempt + 1))
         return {"status": "failed", "filename": None, "path": None}
 
+    @staticmethod
+    def _ext_from_headers(headers: Any) -> str:
+        disp = headers.get("content-disposition", "")
+        m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)"?', disp, re.IGNORECASE)
+        if m:
+            ext = os.path.splitext(unquote(m.group(1).strip()))[1]
+            if ext:
+                return ext
+        ctype = headers.get("content-type", "").lower()
+        if "pdf" in ctype:
+            return ".pdf"
+        if "presentationml" in ctype or "powerpoint" in ctype:
+            return ".pptx" if "presentationml" in ctype else ".ppt"
+        if "wordprocessingml" in ctype or "msword" in ctype:
+            return ".docx" if "wordprocessingml" in ctype else ".doc"
+        return ".bin"
+
     def _download_link_slide(self, slide_id: str, folder: Path, stem: str) -> Dict[str, Any]:
         r = self.session.get(
             f"{PESU_ACADEMY}/s/referenceMeterials/downloadcoursedoc/{slide_id}",
@@ -280,22 +330,33 @@ class DownloaderEngine:
         )
         link = r.headers.get("location")
         if link:
-            return self._save_from_link(link, folder, stem)
+            return self._save_from_link(urljoin(PESU_HOST, link), folder, stem)
+        ctype = r.headers.get("content-type", "")
+        if r.status_code == 200 and "text/html" not in ctype.lower():
+            ext = self._ext_from_headers(r.headers)
+            filename = stem + ext
+            dest = folder / filename
+            existing = existing_file_check(dest)
+            if existing:
+                return existing
+            write_file_safely(dest, r.content)
+            return {"status": "saved", "filename": filename, "path": str(dest)}
         return {"status": f"no link ({r.status_code})", "filename": None, "path": None}
 
     def _download_eye_slide(self, path: str, folder: Path, stem: str) -> Dict[str, Any]:
         for p in (path, path.replace("/Academy/a/", "/Academy/s/")):
             try:
-                r = self.session.get(PESU_HOST + p, headers=WEB_HEADERS, allow_redirects=False, timeout=20)
+                r = self.session.get(urljoin(PESU_HOST, p), headers=WEB_HEADERS, allow_redirects=False, timeout=20)
                 if r.headers.get("location"):
-                    return self._save_from_link(r.headers["location"], folder, stem)
+                    return self._save_from_link(urljoin(PESU_HOST, r.headers["location"]), folder, stem)
                 ctype = r.headers.get("content-type", "")
-                if r.status_code == 200 and "text/html" not in ctype:
-                    ext = ".pdf" if "pdf" in ctype else ".bin"
+                if r.status_code == 200 and "text/html" not in ctype.lower():
+                    ext = self._ext_from_headers(r.headers)
                     filename = stem + ext
                     dest = folder / filename
-                    if dest.is_file():
-                        return {"status": "skipped", "filename": filename, "path": str(dest)}
+                    existing = existing_file_check(dest)
+                    if existing:
+                        return existing
                     write_file_safely(dest, r.content)
                     return {"status": "saved", "filename": filename, "path": str(dest)}
             except Exception:
@@ -372,13 +433,6 @@ class DownloaderEngine:
                 subj_name = f"{sub['code']} - {sub['title']}"
                 subj_dir = clean_name(subj_name, 70)
 
-                metadata[sem_name][subj_name] = {
-                    "id": sub["id"],
-                    "code": sub["code"],
-                    "title": sub["title"],
-                    "units": {}
-                }
-
                 if progress_callback:
                     progress_callback({
                         "event": "subject_start",
@@ -392,6 +446,12 @@ class DownloaderEngine:
                     })
 
                 units = self.get_units(sub["id"])
+                metadata[sem_name][subj_name] = {
+                    "id": sub["id"],
+                    "code": sub["code"],
+                    "title": sub["title"],
+                    "units": {}
+                }
                 for unit in units:
                     if is_cancelled and is_cancelled():
                         break

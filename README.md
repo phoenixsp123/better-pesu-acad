@@ -205,3 +205,11 @@ All 25 unit and regression tests will execute, validating:
 2. **Local Storage:** Credentials, session cookies, database files, and lecture PDFs are stored strictly in your operating system's standard user data folder (`~/Library/Application Support/BetterPESU` on macOS, `%APPDATA%\BetterPESU` on Windows).
 3. **No External Proxies:** The application communicates directly with `pesuacademy.com`. No credentials or student records are ever transmitted to third-party proxy servers.
 4. **Localhost Bound:** The internal server binds only to `127.0.0.1` on dynamically allocated ephemeral ports with origin and header verification.
+
+---
+
+## 8. Mobile App (iPhone & Android) + AI Slides Assistant
+
+- **Native Mobile App (`mobile/`):** Cross-platform Flutter app for iOS and Android featuring all modules (Study Space PDF viewer, Pomodoro timer, Attendance Hub + What-If Simulator, Timetable, Assignments, GPA/ISA Predictor, Study Analytics, Themes, and AI Slides Assistant). See [mobile/README.md](mobile/README.md) for iPhone & Android build/run steps.
+- **Multi-Provider AI Slides Q&A:** Configure your API key in **Settings** using the provider dropdown (**Google Gemini**, **Anthropic Claude**, **OpenAI GPT**, or **Other / OpenAI-Compatible** such as Groq, OpenRouter, DeepSeek, Mistral, or Ollama) and ask questions across all available lecture PDFs with clickable page citations.
+- **Optional LAN Sync:** Run `python app.py --server-only --lan --port 5000` to allow your iPhone/Android device on the same Wi-Fi network to pull slides and academic state from your Mac.

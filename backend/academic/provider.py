@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from bs4 import BeautifulSoup
 
-from backend.db import Database
+from backend.db import Database, infer_credits_from_code
 
 logger = logging.getLogger("betterpesu.academic.provider")
 
@@ -26,6 +26,21 @@ class AcademicDataProvider:
     def __init__(self, session: requests.Session, db: Database):
         self.session = session
         self.db = db
+
+    @staticmethod
+    def _ensure_authenticated_response(response: requests.Response) -> None:
+        """Raise PermissionError if PESU Academy redirected or returned an unauthenticated page."""
+        if response.status_code in (401, 403):
+            raise PermissionError("PESU Academy session expired. Please sign in again.")
+        text = response.text or ""
+        url = (response.url or "").lower()
+        if (
+            "sessionexpired" in url
+            or "sessionexpired" in text.lower()
+            or "j_spring_security_check" in text
+            or 'name="j_username"' in text
+        ):
+            raise PermissionError("PESU Academy session expired. Please sign in again.")
 
     def sync_attendance_for_semester(self, semester_id: str, semester_name: str = "") -> List[Dict[str, Any]]:
         """
@@ -44,6 +59,7 @@ class AcademicDataProvider:
         }
 
         response = self.session.get(ADMIN_URL, params=params, headers=headers, timeout=20)
+        self._ensure_authenticated_response(response)
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, "html.parser")
@@ -113,6 +129,7 @@ class AcademicDataProvider:
         }
         try:
             response = self.session.get(ADMIN_URL, params=params, headers=headers, timeout=20)
+            self._ensure_authenticated_response(response)
             if response.status_code != 200:
                 logger.warning("Timetable endpoint returned HTTP %s", response.status_code)
                 return []
@@ -264,6 +281,8 @@ class AcademicDataProvider:
                                 })
 
             return entries
+        except PermissionError:
+            raise
         except Exception as e:
             logger.warning("Could not sync timetable: %s", e)
             return []
@@ -283,12 +302,16 @@ class AcademicDataProvider:
         # 1. Obtain CSRF token from studentProfilePESU
         csrf = ""
         try:
-            profile_html = self.session.get(f"{PESU_BASE}/s/studentProfilePESU", headers=headers, timeout=15).text
+            profile_resp = self.session.get(f"{PESU_BASE}/s/studentProfilePESU", headers=headers, timeout=15)
+            self._ensure_authenticated_response(profile_resp)
+            profile_html = profile_resp.text
             soup_profile = BeautifulSoup(profile_html, "html.parser")
             csrf_meta = soup_profile.find("meta", {"name": "csrf-token"})
             if csrf_meta and csrf_meta.get("content"):
                 csrf = csrf_meta["content"]
                 headers["X-CSRF-TOKEN"] = csrf
+        except PermissionError:
+            raise
         except Exception as e:
             logger.warning("Could not fetch CSRF token for ISA marks: %s", e)
 
@@ -296,12 +319,15 @@ class AcademicDataProvider:
         sem_map: Dict[str, str] = {}
         try:
             r_sem = self.session.get(f"{PESU_BASE}/s/studentProfile/getEsaAndIsaResultSemBySRN", headers=headers, timeout=12)
+            self._ensure_authenticated_response(r_sem)
             if r_sem.status_code == 200:
                 for opt in BeautifulSoup(r_sem.text, "html.parser").find_all("option"):
                     val = opt.get("value", "").strip()
                     txt = opt.get_text(strip=True)
                     if val and txt:
                         sem_map[txt] = val
+        except PermissionError:
+            raise
         except Exception as e:
             logger.warning("Could not fetch result semesters: %s", e)
 
@@ -337,6 +363,7 @@ class AcademicDataProvider:
                     post_data["_csrf"] = csrf
 
                 resp = self.session.post(ADMIN_URL, data=post_data, headers=headers, timeout=18)
+                self._ensure_authenticated_response(resp)
                 if resp.status_code == 200 and "dashboard-info-bar" in resp.text:
                     soup = BeautifulSoup(resp.text, "html.parser")
                     sections = soup.find_all("div", class_="clearfix")
@@ -351,14 +378,14 @@ class AcademicDataProvider:
                         full_head = head.get_text(separator=" ", strip=True)
                         name = full_head.replace(code, "").replace("-", "").strip()
 
-                        # Extract course credits if available e.g. "Credits: 4 / 4"
-                        cr = 4.0
+                        # Extract course credits if available, else infer from course code (e.g. UE25CS243A -> 4)
+                        cr = infer_credits_from_code(code, fallback=4.0)
                         cr_m = re.search(r'Credits?\s*:\s*(\d+(?:\.\d+)?)', full_head, re.IGNORECASE)
                         if cr_m:
                             try:
                                 cr = float(cr_m.group(1))
                             except ValueError:
-                                cr = 4.0
+                                cr = infer_credits_from_code(code, fallback=4.0)
 
                         # Clean title
                         name = re.sub(r'Credits?\s*:\s*\d+(?:\s*/\s*\d+)?', '', name, flags=re.IGNORECASE).strip()
@@ -418,6 +445,7 @@ class AcademicDataProvider:
                             isa2_max = isa1_max
 
                         if code:
+                            is_five_cr = abs(cr - 5.0) < 0.01
                             parsed_marks[code] = {
                                 "subject_code": code,
                                 "subject_name": name,
@@ -427,13 +455,15 @@ class AcademicDataProvider:
                                 "isa1_max": isa1_max,
                                 "isa2_score": isa2_val,
                                 "isa2_max": isa2_max,
-                                "assignment_score": asg_val if asg_val is not None else lab_val,
+                                "assignment_score": asg_val if is_five_cr else (asg_val if asg_val is not None else lab_val),
                                 "assignment_max": asg_max,
                                 "project_or_lab": lab_val,
-                                "project_max": lab_max or 10.0,
+                                "project_max": lab_max or (20.0 if is_five_cr else 10.0),
                                 "cie_total": final_cie,
                                 "source": "pesu_academy"
                             }
+            except PermissionError:
+                raise
             except Exception as e:
                 logger.warning("Error fetching ISA marks from PESU action 8: %s", e)
 
@@ -446,11 +476,12 @@ class AcademicDataProvider:
                 name_u = (a.get("subject_name") or "").upper()
                 is_cie = code_u.startswith("UZ") or bool(re.search(r"\bCIE\b", code_u) or re.search(r"\bCIE\b", name_u) or "INNOVATION" in name_u)
                 default_isa_max = 45.0 if is_cie else 40.0
+                cr = infer_credits_from_code(code, fallback=4.0)
                 parsed_marks[code] = {
                     "subject_code": code,
                     "subject_name": a["subject_name"],
                     "semester": target_sem_name,
-                    "credits": 4.0,
+                    "credits": cr,
                     "isa1_score": None,
                     "isa1_max": default_isa_max,
                     "isa2_score": None,
@@ -460,34 +491,86 @@ class AcademicDataProvider:
                     "assignment_score": None,
                     "assignment_max": 10.0,
                     "project_or_lab": None,
-                    "project_max": 10.0,
+                    "project_max": 20.0 if abs(cr - 5.0) < 0.01 else 10.0,
                     "cie_total": None,
                     "source": "attendance_seed"
                 }
 
-        # Clear old marks for this semester before upserting fresh
-        if target_sem_name:
-            self.db.clear_isa_marks(semester=target_sem_name)
+        # Preserve existing user-configured marking schemes (weights, reductions, caps, credits, etc.)
+        existing_rows = (
+            self.db.get_isa_marks(semester=target_sem_name)
+            if target_sem_name
+            else self.db.get_isa_marks()
+        )
+        existing_by_key = {
+            (str(r.get("subject_code") or "").strip().upper(), str(r.get("semester") or "").strip().lower()): r
+            for r in existing_rows
+            if r.get("subject_code")
+        }
 
-        # Persist into DB
+        # Persist into DB without clearing existing marking schemes
         results = []
         for code, item in parsed_marks.items():
-            self.db.upsert_isa_marks(
-                subject_code=code,
-                subject_name=item["subject_name"],
-                semester=item["semester"],
-                credits=item["credits"],
-                isa1_score=item["isa1_score"],
-                isa1_max=item["isa1_max"],
-                isa2_score=item["isa2_score"],
-                isa2_max=item["isa2_max"],
-                assignment_score=item["assignment_score"],
-                assignment_max=item["assignment_max"],
-                project_or_lab=item["project_or_lab"],
-                project_max=item["project_max"],
-                cie_total=item.get("cie_total"),
-                source=item.get("source", "scraped")
-            )
+            key = (str(code).strip().upper(), str(item.get("semester") or "").strip().lower())
+            existing = existing_by_key.get(key)
+            if existing:
+                is_manual = existing.get("source") == "manual"
+                save_code = existing["subject_code"]
+                save_sem = existing.get("semester") or item["semester"]
+                w1 = float(existing["isa1_weight"]) if existing.get("isa1_weight") is not None else 20.0
+                w2 = float(existing["isa2_weight"]) if existing.get("isa2_weight") is not None else 20.0
+                wa = float(existing["assignment_weight"]) if existing.get("assignment_weight") is not None else 10.0
+                wlab = float(existing["project_weight"]) if existing.get("project_weight") is not None else 20.0
+                we = float(existing["esa_weight"]) if existing.get("esa_weight") is not None else 50.0
+                if abs(w1 - 22.5) < 0.01 and abs(w2 - 22.5) < 0.01 and abs(wa - 5.0) < 0.01:
+                    w1, w2, wa = 20.0, 20.0, 10.0
+                self.db.upsert_isa_marks(
+                    subject_code=save_code,
+                    subject_name=existing["subject_name"] if (is_manual and existing.get("subject_name")) else item["subject_name"],
+                    semester=save_sem,
+                    credits=float(existing["credits"]) if (existing.get("credits") is not None and float(existing["credits"]) > 0) else item["credits"],
+                    isa1_score=item["isa1_score"],
+                    isa1_max=float(existing["isa1_max"]) if (is_manual and existing.get("isa1_max")) else item["isa1_max"],
+                    isa1_weight=w1,
+                    isa2_score=item["isa2_score"],
+                    isa2_max=float(existing["isa2_max"]) if (is_manual and existing.get("isa2_max")) else item["isa2_max"],
+                    isa2_weight=w2,
+                    assignment_score=item["assignment_score"],
+                    assignment_max=float(existing["assignment_max"]) if (is_manual and existing.get("assignment_max")) else item["assignment_max"],
+                    assignment_weight=wa,
+                    project_or_lab=item["project_or_lab"],
+                    project_max=float(existing["project_max"]) if (existing.get("project_max") is not None and float(existing["project_max"]) > 0) else item["project_max"],
+                    project_weight=wlab,
+                    cie_total=None,
+                    expected_esa=existing.get("expected_esa"),
+                    esa_max=existing.get("esa_max"),
+                    esa_weight=we,
+                    total_max=existing.get("total_max"),
+                    target_grade=existing.get("target_grade") or "S",
+                    is_cie=bool(existing["is_cie"]) if existing.get("is_cie") is not None else item.get("is_cie"),
+                    source="manual" if is_manual else item.get("source", "scraped"),
+                )
+            else:
+                self.db.upsert_isa_marks(
+                    subject_code=code,
+                    subject_name=item["subject_name"],
+                    semester=item["semester"],
+                    credits=item["credits"],
+                    isa1_score=item["isa1_score"],
+                    isa1_max=item["isa1_max"],
+                    isa1_weight=20.0,
+                    isa2_score=item["isa2_score"],
+                    isa2_max=item["isa2_max"],
+                    isa2_weight=20.0,
+                    assignment_score=item["assignment_score"],
+                    assignment_max=item["assignment_max"],
+                    assignment_weight=10.0,
+                    project_or_lab=item["project_or_lab"],
+                    project_max=item["project_max"],
+                    cie_total=item.get("cie_total"),
+                    is_cie=item.get("is_cie"),
+                    source=item.get("source", "scraped"),
+                )
             results.append(item)
 
         logger.info("Synced ISA marks for %d courses (%s)", len(results), target_sem_name)

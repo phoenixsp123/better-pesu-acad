@@ -1,0 +1,10 @@
+{
+  "name": "Better PESU Acad",
+  "short_name": "betterPESU",
+  "description": "PES University student workspace: lecture slides, AI Q&A, attendance, timetable, assignments, GPA predictor, and focus timer.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c0d11",
+  "theme_color": "#3b82f6",
+  "orientation": "any"
+}

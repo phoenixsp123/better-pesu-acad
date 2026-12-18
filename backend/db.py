@@ -16,6 +16,19 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("betterpesu.db")
 
+_COURSE_CREDITS_RE = re.compile(r"^[A-Z]{2,}\d{2}[A-Z]{2,4}(\d)(\d)(\d)[A-Z]*$")
+
+
+def infer_credits_from_code(subject_code: str, fallback: float = 4.0) -> float:
+    """Infer PESU course credits from the middle digit of the 3-digit course number (e.g. UE25CS243A -> 4)."""
+    clean = re.sub(r"[^A-Za-z0-9]", "", (subject_code or "").upper())
+    m = _COURSE_CREDITS_RE.match(clean) or re.search(r"(\d)(\d)(\d)[A-Z]?$", clean)
+    if m:
+        cr = int(m.group(2))
+        if 1 <= cr <= 6:
+            return float(cr)
+    return float(fallback)
+
 
 class Database:
     def __init__(self, db_path: Path | str):
@@ -80,13 +93,23 @@ class Database:
                     credits REAL DEFAULT 4.0,
                     isa1_score REAL,
                     isa1_max REAL DEFAULT 40.0,
+                    isa1_weight REAL DEFAULT 20.0,
                     isa2_score REAL,
                     isa2_max REAL DEFAULT 40.0,
+                    isa2_weight REAL DEFAULT 20.0,
                     assignment_score REAL,
                     assignment_max REAL DEFAULT 10.0,
+                    assignment_weight REAL DEFAULT 10.0,
                     project_or_lab REAL,
-                    project_max REAL DEFAULT 10.0,
+                    project_max REAL DEFAULT 20.0,
+                    project_weight REAL DEFAULT 20.0,
                     cie_total REAL,
+                    expected_esa REAL,
+                    esa_max REAL DEFAULT 100.0,
+                    esa_weight REAL DEFAULT 50.0,
+                    total_max REAL DEFAULT 0.0,
+                    target_grade TEXT DEFAULT 'S',
+                    is_cie BOOLEAN DEFAULT 0,
                     source TEXT DEFAULT 'scraped',
                     updated_at TEXT NOT NULL,
                     UNIQUE(subject_code, semester)
@@ -147,6 +170,27 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS slide_text_cache (
+                    file_path TEXT PRIMARY KEY,
+                    mtime REAL NOT NULL,
+                    size INTEGER NOT NULL,
+                    page_count INTEGER NOT NULL DEFAULT 0,
+                    pages_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS page_notes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    file_path TEXT NOT NULL,
+                    page_number INTEGER NOT NULL DEFAULT 1,
+                    title TEXT DEFAULT '',
+                    breadcrumb TEXT DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    note_text TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(file_path, page_number)
+                );
             """)
             conn.commit()
 
@@ -161,6 +205,38 @@ class Database:
                 bm_cols = [r["name"] for r in conn.execute("PRAGMA table_info(bookmarks)").fetchall()]
                 if "breadcrumb" not in bm_cols:
                     conn.execute("ALTER TABLE bookmarks ADD COLUMN breadcrumb TEXT DEFAULT ''")
+
+                isa_cols = [r["name"] for r in conn.execute("PRAGMA table_info(isa_marks)").fetchall()]
+                if "expected_esa" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN expected_esa REAL")
+                if "target_grade" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN target_grade TEXT DEFAULT 'S'")
+                if "is_cie" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN is_cie BOOLEAN DEFAULT 0")
+                if "isa1_weight" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN isa1_weight REAL DEFAULT 20.0")
+                if "isa2_weight" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN isa2_weight REAL DEFAULT 20.0")
+                if "assignment_weight" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN assignment_weight REAL DEFAULT 10.0")
+                # Normalize retired 22.5 ISA weight defaults to PESU 20/20/10
+                conn.execute("""
+                    UPDATE isa_marks
+                    SET isa1_weight = 20.0, isa2_weight = 20.0, assignment_weight = 10.0
+                    WHERE ABS(COALESCE(isa1_weight, 0) - 22.5) < 0.01
+                      AND ABS(COALESCE(isa2_weight, 0) - 22.5) < 0.01
+                      AND ABS(COALESCE(assignment_weight, 0) - 5.0) < 0.01
+                """)
+                conn.execute("UPDATE isa_marks SET isa1_weight = 20.0 WHERE ABS(COALESCE(isa1_weight, 0) - 22.5) < 0.01")
+                conn.execute("UPDATE isa_marks SET isa2_weight = 20.0 WHERE ABS(COALESCE(isa2_weight, 0) - 22.5) < 0.01")
+                if "esa_max" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN esa_max REAL DEFAULT 100.0")
+                if "esa_weight" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN esa_weight REAL DEFAULT 50.0")
+                if "total_max" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN total_max REAL DEFAULT 0.0")
+                if "project_weight" not in isa_cols:
+                    conn.execute("ALTER TABLE isa_marks ADD COLUMN project_weight REAL DEFAULT 20.0")
 
                 # Clean legacy attendance records where semester was empty
                 conn.execute("""
@@ -405,7 +481,7 @@ class Database:
                     attended = excluded.attended,
                     conducted = excluded.conducted,
                     percentage = excluded.percentage,
-                    target_percentage = COALESCE(attendance.target_percentage, excluded.target_percentage),
+                    target_percentage = CASE WHEN excluded.source = 'manual' THEN excluded.target_percentage ELSE COALESCE(attendance.target_percentage, excluded.target_percentage) END,
                     source = excluded.source,
                     updated_at = excluded.updated_at
             """, (subject_code, subject_name, semester, attended, conducted, round(pct, 2), target_percentage, source, now))
@@ -456,62 +532,109 @@ class Database:
         credits: float = 4.0,
         isa1_score: Optional[float] = None,
         isa1_max: float = 40.0,
+        isa1_weight: float = 20.0,
         isa2_score: Optional[float] = None,
         isa2_max: float = 40.0,
+        isa2_weight: float = 20.0,
         assignment_score: Optional[float] = None,
         assignment_max: float = 10.0,
+        assignment_weight: float = 10.0,
         project_or_lab: Optional[float] = None,
-        project_max: float = 10.0,
+        project_max: float = 20.0,
+        project_weight: float = 20.0,
         cie_total: Optional[float] = None,
+        expected_esa: Optional[float] = None,
+        esa_max: Optional[float] = None,
+        esa_weight: float = 50.0,
+        total_max: Optional[float] = None,
+        target_grade: str = "S",
+        is_cie: Optional[bool] = None,
         source: str = "scraped"
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        # Calculate scaled CIE if not explicitly given or 0:
-        # PESU Scheme: ISA 1 and ISA 2 total is 45 marks (22.5 each), Assignment/Lab is 5 marks (Total 50)
+        w1 = float(isa1_weight if isa1_weight is not None else 20.0)
+        w2 = float(isa2_weight if isa2_weight is not None else 20.0)
+        wa = float(assignment_weight if assignment_weight is not None else 10.0)
+        wlab = float(project_weight if project_weight is not None else 20.0)
+        we = float(esa_weight if esa_weight is not None else 50.0)
+        tmax = float(total_max) if (total_max is not None and float(total_max) > 0) else 0.0
+        is_five_cr = abs(float(credits or 4.0) - 5.0) < 0.01
+        resolved_esa_max = float(esa_max) if (esa_max is not None and esa_max > 0) else (50.0 if is_cie else 100.0)
+
         if cie_total is None or cie_total == 0:
             m2 = isa2_max if (isa2_max and isa2_max > 0) else isa1_max
-            c1 = (isa1_score / isa1_max * 22.5) if (isa1_score is not None and isa1_max > 0) else 0.0
-            c2 = (isa2_score / m2 * 22.5) if (isa2_score is not None and m2 and m2 > 0) else 0.0
-            c_isa = min(45.0, c1 + c2)
-
+            c1 = (isa1_score / isa1_max * w1) if (isa1_score is not None and isa1_max > 0) else 0.0
+            c2 = (isa2_score / m2 * w2) if (isa2_score is not None and m2 and m2 > 0) else 0.0
             asg_raw = assignment_score if assignment_score is not None else 0.0
             asg_m = assignment_max if assignment_max and assignment_max > 0 else 10.0
-            asg_contrib = min(5.0, (asg_raw / asg_m) * 5.0)
-
+            asg_contrib = (asg_raw / asg_m) * wa
             proj_raw = project_or_lab if project_or_lab is not None else 0.0
-            proj_m = project_max if project_max and project_max > 0 else 10.0
-            proj_contrib = min(5.0, (proj_raw / proj_m) * 5.0) if proj_raw > 0 else 0.0
+            proj_m = project_max if project_max and project_max > 0 else 20.0
+            if is_five_cr:
+                proj_contrib = (proj_raw / proj_m) * wlab
+                cie_cap = max(1.0, w1 + w2 + wa + wlab)
+            else:
+                proj_contrib = (proj_raw / proj_m) * wa if (project_or_lab is not None and proj_raw > 0 and assignment_score is None) else 0.0
+                cie_cap = max(1.0, w1 + w2 + wa)
+            cie_total = round(min(cie_cap, c1 + c2 + asg_contrib + proj_contrib), 2)
 
-            cie_total = round(min(50.0, c_isa + asg_contrib + proj_contrib), 2)
+        is_cie_val = 1 if is_cie else 0
 
         with self.get_connection() as conn:
             conn.execute("""
                 INSERT INTO isa_marks (
                     subject_code, subject_name, semester, credits,
-                    isa1_score, isa1_max, isa2_score, isa2_max,
-                    assignment_score, assignment_max, project_or_lab, project_max,
-                    cie_total, source, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    isa1_score, isa1_max, isa1_weight,
+                    isa2_score, isa2_max, isa2_weight,
+                    assignment_score, assignment_max, assignment_weight,
+                    project_or_lab, project_max, project_weight,
+                    cie_total, expected_esa, esa_max, esa_weight, total_max,
+                    target_grade, is_cie, source, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(subject_code, semester) DO UPDATE SET
-                    subject_name = excluded.subject_name,
-                    credits = excluded.credits,
+                    subject_name = CASE WHEN isa_marks.source = 'manual' AND TRIM(COALESCE(isa_marks.subject_name, '')) != '' THEN isa_marks.subject_name ELSE COALESCE(NULLIF(excluded.subject_name, ''), isa_marks.subject_name) END,
+                    credits = CASE WHEN excluded.source = 'manual' THEN excluded.credits ELSE COALESCE(isa_marks.credits, excluded.credits) END,
                     isa1_score = COALESCE(excluded.isa1_score, isa_marks.isa1_score),
-                    isa1_max = excluded.isa1_max,
+                    isa1_max = CASE WHEN excluded.source = 'manual' OR isa_marks.source != 'manual' THEN excluded.isa1_max ELSE COALESCE(isa_marks.isa1_max, excluded.isa1_max) END,
+                    isa1_weight = CASE WHEN excluded.source = 'manual' THEN excluded.isa1_weight ELSE COALESCE(isa_marks.isa1_weight, excluded.isa1_weight) END,
                     isa2_score = COALESCE(excluded.isa2_score, isa_marks.isa2_score),
-                    isa2_max = excluded.isa2_max,
+                    isa2_max = CASE WHEN excluded.source = 'manual' OR isa_marks.source != 'manual' THEN excluded.isa2_max ELSE COALESCE(isa_marks.isa2_max, excluded.isa2_max) END,
+                    isa2_weight = CASE WHEN excluded.source = 'manual' THEN excluded.isa2_weight ELSE COALESCE(isa_marks.isa2_weight, excluded.isa2_weight) END,
                     assignment_score = COALESCE(excluded.assignment_score, isa_marks.assignment_score),
-                    assignment_max = excluded.assignment_max,
+                    assignment_max = CASE WHEN excluded.source = 'manual' OR isa_marks.source != 'manual' THEN excluded.assignment_max ELSE COALESCE(isa_marks.assignment_max, excluded.assignment_max) END,
+                    assignment_weight = CASE WHEN excluded.source = 'manual' THEN excluded.assignment_weight ELSE COALESCE(isa_marks.assignment_weight, excluded.assignment_weight) END,
                     project_or_lab = COALESCE(excluded.project_or_lab, isa_marks.project_or_lab),
-                    project_max = excluded.project_max,
-                    cie_total = excluded.cie_total,
-                    source = excluded.source,
+                    project_max = CASE WHEN excluded.source = 'manual' THEN excluded.project_max ELSE COALESCE(isa_marks.project_max, excluded.project_max) END,
+                    project_weight = CASE WHEN excluded.source = 'manual' THEN excluded.project_weight ELSE COALESCE(isa_marks.project_weight, excluded.project_weight) END,
+                    cie_total = COALESCE(excluded.cie_total, isa_marks.cie_total),
+                    expected_esa = COALESCE(excluded.expected_esa, isa_marks.expected_esa),
+                    esa_max = CASE WHEN excluded.source = 'manual' THEN excluded.esa_max ELSE COALESCE(isa_marks.esa_max, excluded.esa_max) END,
+                    esa_weight = CASE WHEN excluded.source = 'manual' THEN excluded.esa_weight ELSE COALESCE(isa_marks.esa_weight, excluded.esa_weight) END,
+                    total_max = CASE WHEN excluded.source = 'manual' THEN excluded.total_max ELSE COALESCE(isa_marks.total_max, excluded.total_max) END,
+                    target_grade = COALESCE(excluded.target_grade, isa_marks.target_grade),
+                    is_cie = CASE WHEN excluded.source = 'manual' THEN excluded.is_cie ELSE COALESCE(isa_marks.is_cie, excluded.is_cie) END,
+                    source = CASE WHEN excluded.source = 'manual' THEN 'manual' WHEN isa_marks.source = 'manual' THEN 'manual' ELSE excluded.source END,
                     updated_at = excluded.updated_at
             """, (
                 subject_code, subject_name, semester, credits,
-                isa1_score, isa1_max, isa2_score, isa2_max,
-                assignment_score, assignment_max, project_or_lab, project_max,
-                cie_total, source, now
+                isa1_score, isa1_max, w1,
+                isa2_score, isa2_max, w2,
+                assignment_score, assignment_max, wa,
+                project_or_lab, project_max, wlab,
+                cie_total, expected_esa, resolved_esa_max, we, tmax,
+                target_grade or "S", is_cie_val, source, now
             ))
+            conn.commit()
+
+    def delete_isa_marks(self, subject_code: str, semester: Optional[str] = None) -> None:
+        with self.get_connection() as conn:
+            if semester is not None and semester.strip():
+                conn.execute(
+                    "DELETE FROM isa_marks WHERE subject_code = ? AND LOWER(semester) = LOWER(?)",
+                    (subject_code, semester.strip())
+                )
+            else:
+                conn.execute("DELETE FROM isa_marks WHERE subject_code = ?", (subject_code,))
             conn.commit()
 
     def clear_isa_marks(self, semester: Optional[str] = None) -> None:
@@ -553,9 +676,46 @@ class Database:
             conn.commit()
             return cursor.lastrowid
 
-    def clear_timetable(self) -> None:
+    def update_timetable_entry(
+        self,
+        entry_id: int,
+        day_of_week: int,
+        period_number: int,
+        subject_name: str,
+        subject_code: str = "",
+        start_time: str = "",
+        end_time: str = "",
+        room: str = "",
+        is_lab: bool = False
+    ) -> bool:
         with self.get_connection() as conn:
-            conn.execute("DELETE FROM timetable")
+            cursor = conn.execute("""
+                UPDATE timetable SET
+                    day_of_week = ?,
+                    period_number = ?,
+                    start_time = ?,
+                    end_time = ?,
+                    subject_code = ?,
+                    subject_name = ?,
+                    room = ?,
+                    is_lab = ?
+                WHERE id = ?
+            """, (day_of_week, period_number, start_time, end_time, subject_code, subject_name, room, 1 if is_lab else 0, entry_id))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def delete_timetable_entry(self, entry_id: int) -> bool:
+        with self.get_connection() as conn:
+            cursor = conn.execute("DELETE FROM timetable WHERE id = ?", (entry_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
+    def clear_timetable(self, day_of_week: Optional[int] = None) -> None:
+        with self.get_connection() as conn:
+            if day_of_week is not None:
+                conn.execute("DELETE FROM timetable WHERE day_of_week = ?", (day_of_week,))
+            else:
+                conn.execute("DELETE FROM timetable")
             conn.commit()
 
     # --- Assignments ---
@@ -572,9 +732,10 @@ class Database:
         due_date: str,
         priority: str = "medium",
         status: str = "pending",
-        notes: str = ""
+        notes: str = "",
+        updated_at: Optional[str] = None,
     ) -> None:
-        now = datetime.now(timezone.utc).isoformat()
+        now = updated_at or datetime.now(timezone.utc).isoformat()
         with self.get_connection() as conn:
             conn.execute("""
                 INSERT INTO assignments (id, title, subject, due_date, priority, status, notes, created_at, updated_at)
@@ -589,6 +750,33 @@ class Database:
                     updated_at = excluded.updated_at
             """, (assignment_id, title, subject, due_date, priority, status, notes, now, now))
             conn.commit()
+
+    def update_assignment(
+        self,
+        assignment_id: str,
+        title: str,
+        subject: str,
+        due_date: str,
+        priority: str = "medium",
+        status: Optional[str] = None,
+        notes: str = ""
+    ) -> bool:
+        now = datetime.now(timezone.utc).isoformat()
+        with self.get_connection() as conn:
+            if status is not None:
+                cursor = conn.execute("""
+                    UPDATE assignments
+                    SET title = ?, subject = ?, due_date = ?, priority = ?, status = ?, notes = ?, updated_at = ?
+                    WHERE id = ?
+                """, (title, subject, due_date, priority, status, notes, now, assignment_id))
+            else:
+                cursor = conn.execute("""
+                    UPDATE assignments
+                    SET title = ?, subject = ?, due_date = ?, priority = ?, notes = ?, updated_at = ?
+                    WHERE id = ?
+                """, (title, subject, due_date, priority, notes, now, assignment_id))
+            conn.commit()
+            return cursor.rowcount > 0
 
     def update_assignment_status(self, assignment_id: str, completed: bool) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -632,6 +820,94 @@ class Database:
             row = conn.execute("SELECT 1 FROM bookmarks WHERE file_path = ?", (file_path,)).fetchone()
             return row is not None
 
+    # --- Per-Page Slide Pins & Sticky Notes ---
+    def get_page_notes(self, file_path: Optional[str] = None, pinned_only: bool = False) -> List[Dict[str, Any]]:
+        query = "SELECT * FROM page_notes"
+        clauses = []
+        params: List[Any] = []
+        if file_path is not None and file_path.strip():
+            clauses.append("LOWER(file_path) = LOWER(?)")
+            params.append(file_path.strip())
+        if pinned_only:
+            clauses.append("pinned = 1")
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY pinned DESC, updated_at DESC, page_number ASC"
+        with self.get_connection() as conn:
+            rows = conn.execute(query, params).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["pinned"] = bool(d.get("pinned"))
+                out.append(d)
+            return out
+
+    def upsert_page_note(
+        self,
+        file_path: str,
+        page_number: int,
+        pinned: bool = False,
+        note_text: str = "",
+        title: str = "",
+        breadcrumb: str = "",
+        updated_at: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_path = (file_path or "").strip()
+        pg = max(1, int(page_number or 1))
+        clean_note = (note_text or "").strip()
+        pin_int = 1 if pinned else 0
+        now = updated_at or datetime.now(timezone.utc).isoformat()
+        with self.get_connection() as conn:
+            if pin_int == 0 and not clean_note:
+                conn.execute(
+                    "DELETE FROM page_notes WHERE LOWER(file_path) = LOWER(?) AND page_number = ?",
+                    (clean_path, pg),
+                )
+                conn.commit()
+                return {
+                    "file_path": clean_path,
+                    "page_number": pg,
+                    "title": title,
+                    "breadcrumb": breadcrumb,
+                    "pinned": False,
+                    "note_text": "",
+                    "updated_at": now,
+                }
+            conn.execute("""
+                INSERT INTO page_notes (file_path, page_number, title, breadcrumb, pinned, note_text, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_path, page_number) DO UPDATE SET
+                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE page_notes.title END,
+                    breadcrumb = CASE WHEN excluded.breadcrumb != '' THEN excluded.breadcrumb ELSE page_notes.breadcrumb END,
+                    pinned = excluded.pinned,
+                    note_text = excluded.note_text,
+                    updated_at = excluded.updated_at
+            """, (clean_path, pg, title.strip(), breadcrumb.strip(), pin_int, clean_note, now))
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM page_notes WHERE LOWER(file_path) = LOWER(?) AND page_number = ?",
+                (clean_path, pg),
+            ).fetchone()
+            res = dict(row) if row else {
+                "file_path": clean_path,
+                "page_number": pg,
+                "title": title,
+                "breadcrumb": breadcrumb,
+                "pinned": bool(pin_int),
+                "note_text": clean_note,
+                "updated_at": now,
+            }
+            res["pinned"] = bool(res.get("pinned"))
+            return res
+
+    def delete_page_note(self, file_path: str, page_number: int) -> None:
+        with self.get_connection() as conn:
+            conn.execute(
+                "DELETE FROM page_notes WHERE LOWER(file_path) = LOWER(?) AND page_number = ?",
+                ((file_path or "").strip(), max(1, int(page_number or 1))),
+            )
+            conn.commit()
+
     # --- Recent Files ---
     def record_recent_file(self, file_path: str, title: str, breadcrumb: str = "", last_page: int = 1) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -674,45 +950,6 @@ class Database:
             conn.commit()
             return cursor.lastrowid
 
-    def get_study_stats(self) -> Dict[str, Any]:
-        """Aggregate total study minutes today, this week, and overall sessions."""
-        with self.get_connection() as conn:
-            total_sessions = conn.execute("SELECT COUNT(*) FROM study_sessions WHERE mode = 'focus'").fetchone()[0]
-            total_seconds = conn.execute("SELECT COALESCE(SUM(duration_seconds), 0) FROM study_sessions WHERE mode = 'focus'").fetchone()[0]
-
-            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            today_seconds = conn.execute(
-                "SELECT COALESCE(SUM(duration_seconds), 0) FROM study_sessions WHERE mode = 'focus' AND completed_at LIKE ?",
-                (f"{today}%",)
-            ).fetchone()[0]
-
-            # Last 7 days daily trend
-            recent_rows = conn.execute("""
-                SELECT substr(completed_at, 1, 10) as day, SUM(duration_seconds) as total_sec, COUNT(*) as count
-                FROM study_sessions
-                WHERE mode = 'focus'
-                GROUP BY day
-                ORDER BY day DESC
-                LIMIT 7
-            """).fetchall()
-
-            # Subject breakdown
-            subject_rows = conn.execute("""
-                SELECT COALESCE(subject, 'General') as subj, SUM(duration_seconds) as total_sec, COUNT(*) as count
-                FROM study_sessions
-                WHERE mode = 'focus'
-                GROUP BY subj
-                ORDER BY total_sec DESC
-            """).fetchall()
-
-            return {
-                "total_completed_sessions": total_sessions,
-                "total_focus_minutes": round(total_seconds / 60, 1),
-                "today_focus_minutes": round(today_seconds / 60, 1),
-                "daily_trend": [dict(r) for r in reversed(recent_rows)],
-                "subject_breakdown": [dict(r) for r in subject_rows]
-            }
-
     # --- Settings ---
     def get_setting(self, key: str, default: Any = None) -> Any:
         with self.get_connection() as conn:
@@ -743,3 +980,52 @@ class Database:
                 except Exception:
                     out[r["key"]] = r["value"]
             return out
+
+    # --- Slide Text Cache (for AI Slides Q&A) ---
+    def get_cached_slide_text(self, file_path: str) -> Optional[Dict[str, Any]]:
+        with self.get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM slide_text_cache WHERE file_path = ?",
+                (file_path,)
+            ).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            try:
+                data["pages"] = json.loads(data.get("pages_json") or "[]")
+            except Exception:
+                data["pages"] = []
+            return data
+
+    def save_cached_slide_text(
+        self,
+        file_path: str,
+        mtime: float,
+        size: int,
+        pages: List[Dict[str, Any]]
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO slide_text_cache (file_path, mtime, size, page_count, pages_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(file_path) DO UPDATE SET
+                    mtime = excluded.mtime,
+                    size = excluded.size,
+                    page_count = excluded.page_count,
+                    pages_json = excluded.pages_json,
+                    updated_at = excluded.updated_at
+            """, (
+                file_path,
+                mtime,
+                size,
+                len(pages),
+                json.dumps(pages, ensure_ascii=False),
+                now
+            ))
+            conn.commit()
+
+    def clear_slide_text_cache(self) -> None:
+        with self.get_connection() as conn:
+            conn.execute("DELETE FROM slide_text_cache")
+            conn.commit()

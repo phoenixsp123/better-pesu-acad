@@ -2,19 +2,26 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0c0d11">
+  <link rel="manifest" href="/static/manifest.json">
   <title>Better PESU Acad</title>
-  <link rel="stylesheet" href="/static/style.css?v=20261111_2">
+  <link rel="stylesheet" href="/static/style.css?v=20261218_6">
 </head>
 <body>
-  <div class="shell">
+  <div id="app-shell" class="shell">
     <!-- SIDEBAR -->
     <aside class="sidebar">
       <div class="brand">
-        <span class="brand-icon">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"></path><path d="M6 6h10"></path><path d="M6 10h10"></path></svg>
-        </span>
-        <span>betterPESU<small>Academic Workspace</small></span>
+        <div class="brand-left">
+          <span class="brand-icon">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"></path><path d="M6 6h10"></path><path d="M6 10h10"></path></svg>
+          </span>
+          <span>betterPESU<small>Academic Workspace</small></span>
+        </div>
+        <button id="btn-collapse-sidebar" class="sidebar-toggle-btn" type="button" title="Hide sidebar for focus" aria-label="Hide sidebar">«</button>
       </div>
 
       <!-- Sync Card -->
@@ -74,14 +81,20 @@
       <!-- GLOBAL TOP NAVIGATION BAR -->
       <nav class="app-global-nav glass">
         <div class="nav-brand-group">
+          <button id="btn-expand-sidebar" class="nav-logo-restore hidden" type="button" title="Show sidebar">
+            <span class="brand-icon brand-icon-sm">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"></path><path d="M6 6h10"></path><path d="M6 10h10"></path></svg>
+            </span>
+            <span>betterPESU</span>
+          </button>
           <div class="app-tabs-pill">
-            <button id="nav-btn-study" class="nav-tab active" data-view="study">▤ Study Space</button>
-            <button id="nav-btn-attendance" class="nav-tab" data-view="attendance">◷ Attendance</button>
-            <button id="nav-btn-timetable" class="nav-tab" data-view="timetable">▦ Timetable</button>
-            <button id="nav-btn-assignments" class="nav-tab" data-view="assignments">🗂 Assignments</button>
-            <button id="nav-btn-grades" class="nav-tab" data-view="grades">🎯 Grades</button>
-            <button id="nav-btn-analytics" class="nav-tab" data-view="analytics">📊 Analytics</button>
-            <button id="nav-btn-settings" class="nav-tab" data-view="settings">⚙ Settings</button>
+            <button id="nav-btn-study" class="nav-tab active" data-view="study">Study Space</button>
+            <button id="nav-btn-ai" class="nav-tab" data-view="ai">Ask AI</button>
+            <button id="nav-btn-attendance" class="nav-tab" data-view="attendance">Attendance</button>
+            <button id="nav-btn-timetable" class="nav-tab" data-view="timetable">Timetable</button>
+            <button id="nav-btn-assignments" class="nav-tab" data-view="assignments">Assignments</button>
+            <button id="nav-btn-grades" class="nav-tab" data-view="grades">Grades</button>
+            <button id="nav-btn-settings" class="nav-tab" data-view="settings">Settings</button>
           </div>
         </div>
         <div class="nav-auth-group">
@@ -96,15 +109,6 @@
 
       <!-- 1. PRIMARY VIEW: STUDY SPACE (The original workspace with PDF Viewer & Timer) -->
       <div id="view-study-space" class="module-view active">
-        <header class="topbar">
-          <div>
-            <div class="eyebrow">WORKSPACE</div>
-            <h1>Study Space</h1>
-            <p>Lecture slides viewer with page navigation, zoom, and focus timer.</p>
-          </div>
-          <div class="top-chip" id="focus-chip">Focus mode ready</div>
-        </header>
-
         <section class="workspace glass">
           <div class="workspace-head">
             <div>
@@ -128,7 +132,29 @@
                 <button id="btn-pdf-zoom-in" class="action" type="button" title="Zoom in (+)">+</button>
                 <button id="btn-pdf-zoom-fit" class="action" type="button" title="Fit to screen width">⤢ Fit</button>
               </div>
+              <div id="pdf-display-wrap" class="pdf-display-wrap hidden">
+                <button id="btn-pdf-display" class="action" type="button" title="Reader display filters &amp; page layout">Display ▾</button>
+                <div id="pdf-display-menu" class="pdf-display-menu hidden" role="menu">
+                  <div class="pdf-menu-section">Color Filter</div>
+                  <button type="button" class="pdf-menu-item active" data-filter="day"><span class="pdf-menu-check">✓</span> Day</button>
+                  <button type="button" class="pdf-menu-item" data-filter="night"><span class="pdf-menu-check">✓</span> Night</button>
+                  <button type="button" class="pdf-menu-item" data-filter="eye"><span class="pdf-menu-check">✓</span> Eye Protection</button>
+                  <button type="button" class="pdf-menu-item" data-filter="vintage"><span class="pdf-menu-check">✓</span> Vintage</button>
+                  <button type="button" class="pdf-menu-item" data-filter="invert"><span class="pdf-menu-check">✓</span> Invert Colors</button>
+                  <div class="pdf-menu-divider"></div>
+                  <div class="pdf-menu-section">Zoom Fit</div>
+                  <button type="button" class="pdf-menu-item active" data-fit="width"><span class="pdf-menu-check">✓</span> Fit Width</button>
+                  <button type="button" class="pdf-menu-item" data-fit="height"><span class="pdf-menu-check">✓</span> Fit Height</button>
+                  <div class="pdf-menu-divider"></div>
+                  <div class="pdf-menu-section">Page Layout</div>
+                  <button type="button" class="pdf-menu-item" data-layout="single"><span class="pdf-menu-check">✓</span> Single Page</button>
+                  <button type="button" class="pdf-menu-item active" data-layout="continuous"><span class="pdf-menu-check">✓</span> Single Page Continuous</button>
+                </div>
+              </div>
               <button id="study-fullscreen" class="action hidden" type="button" aria-label="Enter fullscreen study mode" title="Fullscreen distraction-free study mode">⛶ Focus View</button>
+              <button id="btn-pin-page" class="action hidden" type="button" title="Pin this slide page (formulas, diagrams, definitions)">📌 Pin</button>
+              <button id="btn-page-note" class="action hidden" type="button" title="Add or edit sticky note for this page">📝 Note</button>
+              <button id="btn-ask-ai-doc" class="action hidden" type="button" title="Open Slide Copilot">✦ Ask AI</button>
               <button id="bookmark-current" class="action hidden" type="button" title="Bookmark this lecture">☆ Bookmark</button>
               <button id="btn-open-native" class="action hidden" type="button" title="Open PDF in Mac Preview or default viewer">↗ Preview</button>
               <button id="btn-reveal-finder" class="action hidden" type="button" title="Show PDF in macOS Finder">📂 Finder</button>
@@ -136,20 +162,76 @@
             </div>
           </div>
 
-          <div id="viewer-placeholder" class="viewer-placeholder">
-            <div class="placeholder-icon">▤</div>
-            <h3>Your study session starts here</h3>
-            <p>Select a PDF from the library to preview it.</p>
-          </div>
-
-          <!-- Native Canvas PDF Stage with Trackpad Pinch-to-Zoom & Scroll Tracking -->
-          <div id="pdf-stage" class="pdf-stage hidden">
-            <div id="pdf-scroll-viewport" class="pdf-scroll-viewport" tabindex="0">
-              <div id="pdf-pages-container" class="pdf-pages-container"></div>
+          <div id="page-note-bar" class="page-note-bar hidden">
+            <div class="page-note-bar-head">
+              <span id="page-note-label" class="page-note-label">Page 1 Note</span>
+              <div class="page-note-bar-actions">
+                <button id="btn-page-note-pin" type="button" class="action-sm">📌 Pinned</button>
+                <button id="btn-page-note-save" type="button" class="action-sm">Save</button>
+                <button id="btn-page-note-close" type="button" class="ai-ghost-btn" title="Hide note editor">✕</button>
+              </div>
             </div>
+            <textarea id="page-note-input" class="page-note-input" rows="2" placeholder="Jot formulas, key definitions, or reminders for this slide page (Ask AI can read this too)…"></textarea>
           </div>
 
-          <iframe id="pdf-viewer" title="Lecture PDF viewer" class="pdf-viewer hidden"></iframe>
+          <div class="workspace-stage-row">
+            <div id="viewer-placeholder" class="viewer-placeholder">
+              <div class="placeholder-icon">▤</div>
+              <h3>Your study session starts here</h3>
+              <p>Select a PDF from the library to preview it.</p>
+            </div>
+
+            <!-- Native Canvas PDF Stage with Trackpad Pinch-to-Zoom & Scroll Tracking -->
+            <div id="pdf-stage" class="pdf-stage hidden">
+              <div id="pdf-scroll-viewport" class="pdf-scroll-viewport" tabindex="0">
+                <div id="pdf-pages-container" class="pdf-pages-container"></div>
+              </div>
+            </div>
+
+            <iframe id="pdf-viewer" title="Lecture PDF viewer" class="pdf-viewer hidden"></iframe>
+
+            <!-- In-Viewer Slide Copilot Drawer -->
+            <aside id="study-ai-drawer" class="study-ai-drawer hidden" aria-label="Slide Copilot">
+              <div class="study-ai-header">
+                <div class="study-ai-title-wrap">
+                  <strong>Slide Copilot</strong>
+                  <span id="study-ai-page-badge" class="study-ai-page-badge">Page 1</span>
+                </div>
+                <div class="study-ai-header-actions">
+                  <button id="btn-study-ai-quiz" class="ai-ghost-btn" type="button" title="Generate Flashcards or Practice Quiz from this slide">Quiz</button>
+                  <button id="btn-study-ai-clear" class="ai-ghost-btn" type="button" title="Clear Slide Copilot chat">Clear</button>
+                  <button id="btn-study-ai-full" class="ai-ghost-btn" type="button" title="Continue this chat in Ask AI tab">↗</button>
+                  <button id="btn-study-ai-close" class="ai-ghost-btn" type="button" title="Close Slide Copilot">✕</button>
+                </div>
+              </div>
+              <div id="study-ai-messages" class="study-ai-messages">
+                <div class="study-ai-welcome">
+                  <p>Ask directly about the slide you're viewing, or tell me to add an assignment.</p>
+                  <div class="study-ai-quick-chips">
+                    <button type="button" class="study-ai-chip" data-prompt="What's this thing I'm looking at? Explain this slide clearly.">What's on this slide?</button>
+                    <button type="button" class="study-ai-chip" data-prompt="Summarize the key formulas and takeaways from this page.">Key takeaways</button>
+                    <button type="button" class="study-ai-chip" data-prompt="Create 3 exam-style questions based on this slide.">Quiz me</button>
+                  </div>
+                </div>
+              </div>
+              <form id="study-ai-form" class="study-ai-composer">
+                <textarea id="study-ai-input" class="ai-question-input" rows="2" placeholder="Ask about this slide, or add an assignment…"></textarea>
+                <div class="study-ai-composer-bar">
+                  <select id="study-ai-scope" class="ai-scope-pill" title="Slide Context Scope">
+                    <option value="page">This Page + Visual</option>
+                    <option value="file">Whole PDF</option>
+                    <option value="subject">Entire Subject</option>
+                  </select>
+                  <div class="ai-composer-actions">
+                    <button id="btn-study-ai-mic" class="ai-mic-btn" type="button" title="Speak question" aria-label="Voice input">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+                    </button>
+                    <button id="btn-study-ai-send" class="ai-send-btn" type="submit" aria-label="Send">↑</button>
+                  </div>
+                </div>
+              </form>
+            </aside>
+          </div>
 
           <div class="workspace-bottom">
             <span id="file-count">Ready when you are</span>
@@ -177,6 +259,76 @@
             </div>
           </div>
         </section>
+      </div>
+
+      <!-- 1B. AI SLIDES ASSISTANT VIEW -->
+      <div id="view-ai" class="module-view hidden">
+        <div class="ai-shell">
+          <div class="ai-topbar">
+            <div class="ai-topbar-left">
+              <span class="ai-topbar-title">Ask AI</span>
+              <span id="ai-index-stats" class="ai-topbar-meta">207 PDFs</span>
+            </div>
+            <div class="ai-topbar-right">
+              <button id="btn-ai-quiz" class="ai-pill-btn" type="button" title="Generate interactive Flashcards or Practice Quiz">✦ Quiz / Flashcards</button>
+              <button id="ai-provider-pill" class="ai-pill-btn" type="button" title="Change AI provider &amp; model">Checking model…</button>
+              <button id="btn-ai-index-slides" class="ai-ghost-btn" type="button" title="Refresh slide text index">Reindex</button>
+              <button id="btn-ai-clear-chat" class="ai-ghost-btn" type="button" title="Start a new chat">New Chat</button>
+              <button id="btn-ai-open-settings" class="ai-ghost-btn" type="button" title="AI Settings">Settings</button>
+            </div>
+          </div>
+
+          <div id="ai-chat-messages" class="ai-chat-stream">
+            <div class="ai-welcome-box">
+              <h1 class="ai-welcome-title">What do you want to study?</h1>
+              <p class="subtle">Ask across your slides, inspect slide snapshots and ASCII diagrams, add assignments, or practice with Quiz &amp; Flashcards.</p>
+              <div class="ai-quick-prompts">
+                <button class="ai-prompt-chip" type="button" data-prompt="What subjects and topics are covered across all my available slides?">
+                  <strong>Overview slides</strong>
+                  <span>Subjects &amp; units indexed</span>
+                </button>
+                <button class="ai-prompt-chip" type="button" data-prompt="Summarize the key concepts and definitions from these slides.">
+                  <strong>Summarize key concepts</strong>
+                  <span>Definitions &amp; core takeaways</span>
+                </button>
+                <button class="ai-prompt-chip" type="button" data-prompt="Explain a core concept from the slides with a clear ASCII diagram and slide snapshot.">
+                  <strong>Visual explanation</strong>
+                  <span>Slide figures &amp; ASCII diagrams</span>
+                </button>
+                <button class="ai-prompt-chip" type="button" data-prompt="Create 5 exam-style practice questions with answers based on these slides.">
+                  <strong>Practice questions</strong>
+                  <span>Exam prep with solutions</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ai-composer-outer">
+            <form id="ai-ask-form" class="ai-composer">
+              <textarea id="ai-question-input" class="ai-question-input" rows="1" placeholder="Ask about your slides, or add an assignment…" required></textarea>
+              <div class="ai-composer-bar">
+                <div class="ai-scope-group">
+                  <select id="ai-scope-select" class="ai-scope-pill" title="Search Scope">
+                    <option value="all">All Slides</option>
+                    <option value="semester">Semester</option>
+                    <option value="subject">Subject</option>
+                    <option value="unit">Unit</option>
+                    <option value="file">Open Slide</option>
+                  </select>
+                  <select id="ai-sem-select" class="ai-scope-pill hidden" title="Semester"></select>
+                  <select id="ai-subj-select" class="ai-scope-pill hidden" title="Subject"></select>
+                  <select id="ai-unit-select" class="ai-scope-pill hidden" title="Unit"></select>
+                </div>
+                <div class="ai-composer-actions">
+                  <button id="btn-ai-mic" class="ai-mic-btn" type="button" title="Speak question" aria-label="Voice input">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" x2="12" y1="19" y2="22"></line></svg>
+                  </button>
+                  <button id="btn-ai-send" class="ai-send-btn" type="submit" aria-label="Send">↑</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       </div>
 
       <!-- 2. ATTENDANCE HUB VIEW -->
@@ -232,6 +384,7 @@
           <div class="module-top-actions">
             <button id="btn-sync-timetable" class="sync-button" style="width: auto; padding: 8px 16px;">↻ Sync Timetable from PESU</button>
             <button id="btn-add-period" class="action">+ Add Period</button>
+            <button id="btn-clear-day-tt" class="action-danger" style="padding: 6px 12px; font-size: 11px;">Clear Day</button>
           </div>
         </header>
 
@@ -272,6 +425,7 @@
               <option value="medium" selected>Medium Priority</option>
               <option value="high">High Priority</option>
             </select>
+            <input id="assignment-notes" placeholder="Notes (optional)" maxlength="240">
             <button class="personal-button" type="submit">+ Add assignment</button>
           </form>
 
@@ -305,7 +459,7 @@
           </div>
         </header>
 
-        <!-- GRAND SGPA METER BANNER -->
+        <!-- GRAND SGPA + CGPA METER BANNER -->
         <div class="gpa-grand-banner glass">
           <div class="gpa-grand-pill">
             <span class="gpa-grand-label">PREDICTED SGPA</span>
@@ -314,9 +468,29 @@
               <span class="gpa-grand-scale">/ 10.0</span>
             </div>
           </div>
-          <div class="gpa-grand-stats">
-            <div>Total Enrolled Credits: <strong id="gpa-total-credits">0</strong></div>
-            <div id="gpa-insight-text" class="subtle">Slide ISA and ESA marks to dynamically simulate your subject grades and semester GPA.</div>
+          <div class="gpa-grand-divider"></div>
+          <div class="gpa-grand-pill">
+            <span class="gpa-grand-label">CUMULATIVE CGPA</span>
+            <div class="gpa-grand-number-wrap">
+              <strong id="cgpa-grand-score">0.00</strong>
+              <span class="gpa-grand-scale">/ 10.0</span>
+            </div>
+          </div>
+          <div class="gpa-grand-stats" style="flex: 1; min-width: 200px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+              <span>Sem Credits: <strong id="gpa-total-credits">0</strong> · Total CGPA Credits: <strong id="cgpa-total-credits">0</strong></span>
+              <button id="btn-toggle-past-sems" class="action" style="padding: 4px 10px; font-size: 11px;">+ Past Semesters</button>
+            </div>
+            <div id="gpa-insight-text" class="subtle">Slide ISA and ESA marks to dynamically simulate your subject grades, SGPA, and cumulative CGPA.</div>
+            <div id="cgpa-past-bar" class="cgpa-past-bar hidden">
+              <div id="cgpa-past-chips" class="cgpa-past-chips"></div>
+              <form id="form-add-past-sem" class="cgpa-past-form">
+                <input id="past-sem-name" type="text" placeholder="Sem-1" maxlength="20" required style="width: 78px;">
+                <input id="past-sem-sgpa" type="number" step="0.01" min="0" max="10" placeholder="SGPA" required style="width: 72px;">
+                <input id="past-sem-credits" type="number" step="0.5" min="1" max="60" placeholder="Credits" required style="width: 76px;">
+                <button type="submit" class="action" style="padding: 5px 10px; font-size: 11px;">Add Sem</button>
+              </form>
+            </div>
           </div>
         </div>
 
@@ -324,7 +498,7 @@
           <!-- SUBJECT PREDICTOR CARDS -->
           <div class="gpa-predictor-container">
             <div class="gpa-predictor-subhead">
-              <span class="subtle" style="font-size: 12px;">Total (100) = CIE (50) + ESA (50% wt · /100 Reg, /50 CIE) · Grades update live as you drag sliders</span>
+              <span class="subtle" style="font-size: 12px;">Customize each subject's max marks &amp; "Reduced to" weightages (e.g. ISA 1 → 15 or 20) · SGPA updates live</span>
             </div>
             <div id="gpa-subjects-container" class="gpa-cards-grid">
               <div class="empty">Loading course predictors…</div>
@@ -333,44 +507,13 @@
         </div>
       </div>
 
-      <!-- 6. ANALYTICS VIEW -->
-      <div id="view-analytics" class="module-view hidden">
-        <header class="topbar">
-          <div>
-            <div class="eyebrow">PRODUCTIVITY</div>
-            <h1>Study Analytics</h1>
-            <p>Your focus habits, Pomodoro sessions, and weekly trends.</p>
-          </div>
-        </header>
-
-        <div class="analytics-stat-row">
-          <div class="stat-box glass">
-            <div class="side-heading">TOTAL FOCUS TIME</div>
-            <div id="stat-total-mins" class="stat-number">0 min</div>
-          </div>
-          <div class="stat-box glass">
-            <div class="side-heading">TODAY'S FOCUS</div>
-            <div id="stat-today-mins" class="stat-number">0 min</div>
-          </div>
-          <div class="stat-box glass">
-            <div class="side-heading">COMPLETED SESSIONS</div>
-            <div id="stat-completed-sessions" class="stat-number">0</div>
-          </div>
-        </div>
-
-        <div class="personal-panel glass">
-          <h2>Daily Study Trend (Last 7 Days)</h2>
-          <div id="analytics-trend-bars" class="trend-bars-box"></div>
-        </div>
-      </div>
-
-      <!-- 7. SETTINGS VIEW -->
+      <!-- 6. SETTINGS VIEW -->
       <div id="view-settings" class="module-view hidden">
         <header class="topbar">
           <div>
-            <div class="eyebrow">PREFERENCES & CONFIGURATION</div>
+            <div class="eyebrow">PREFERENCES &amp; CONFIGURATION</div>
             <h1>Settings</h1>
-            <p>Customize your workspace theme, account connections, and application preferences.</p>
+            <p>Appearance, AI providers, account connections, and storage.</p>
           </div>
         </header>
 
@@ -379,89 +522,152 @@
           <div class="personal-panel glass settings-card">
             <div class="settings-card-header">
               <div>
-                <h2>Workspace Theme</h2>
-                <div class="subtle">Select a color scheme that matches your study focus.</div>
+                <h2>Appearance</h2>
+                <div class="subtle">Minimalist Pure Black or Clean Light interface.</div>
               </div>
-              <span class="theme-active-tag" id="current-theme-name">Midnight Slate</span>
+              <span class="theme-active-tag" id="current-theme-name">Pure Black</span>
             </div>
 
             <div class="theme-picker-grid">
-              <!-- Slate -->
-              <div class="theme-tile active" data-theme-id="slate">
-                <div class="theme-swatch" style="background: #0c0e14; border: 1px solid #38bdf8;">
-                  <span class="swatch-accent" style="background: #38bdf8;"></span>
+              <!-- Pure Black Dark -->
+              <div class="theme-tile active" data-theme-id="dark">
+                <div class="theme-swatch" style="background: #000000; border: 1px solid rgba(255,255,255,0.22);">
+                  <span class="swatch-accent" style="background: #ffffff;"></span>
                 </div>
                 <div class="theme-meta">
-                  <div class="theme-title">Midnight Slate</div>
-                  <div class="theme-desc">Charcoal & sky blue · Clean modern</div>
+                  <div class="theme-title">Pure Black</div>
+                  <div class="theme-desc">True OLED black · High contrast</div>
                 </div>
                 <span class="theme-check">✓</span>
               </div>
 
-              <!-- Onyx -->
-              <div class="theme-tile" data-theme-id="onyx">
-                <div class="theme-swatch" style="background: #050506; border: 1px solid #e2e8f0;">
-                  <span class="swatch-accent" style="background: #e2e8f0;"></span>
+              <!-- Minimal Light -->
+              <div class="theme-tile" data-theme-id="light">
+                <div class="theme-swatch" style="background: #ffffff; border: 1px solid rgba(0,0,0,0.16);">
+                  <span class="swatch-accent" style="background: #111827;"></span>
                 </div>
                 <div class="theme-meta">
-                  <div class="theme-title">Onyx Black</div>
-                  <div class="theme-desc">True black & silver · Pure focus</div>
+                  <div class="theme-title">Minimal Light</div>
+                  <div class="theme-desc">Clean off-white · Daylight clarity</div>
                 </div>
                 <span class="theme-check">✓</span>
               </div>
 
-              <!-- Emerald -->
-              <div class="theme-tile" data-theme-id="emerald">
-                <div class="theme-swatch" style="background: #080d0a; border: 1px solid #34d399;">
+              <!-- Midnight Blue -->
+              <div class="theme-tile" data-theme-id="midnight">
+                <div class="theme-swatch" style="background: #0b101b; border: 1px solid rgba(96,165,250,0.28);">
+                  <span class="swatch-accent" style="background: #60a5fa;"></span>
+                </div>
+                <div class="theme-meta">
+                  <div class="theme-title">Midnight Blue</div>
+                  <div class="theme-desc">Deep navy slate · Soft sky blue</div>
+                </div>
+                <span class="theme-check">✓</span>
+              </div>
+
+              <!-- Nord Frost -->
+              <div class="theme-tile" data-theme-id="nord">
+                <div class="theme-swatch" style="background: #1b212c; border: 1px solid rgba(136,192,208,0.28);">
+                  <span class="swatch-accent" style="background: #88c0d0;"></span>
+                </div>
+                <div class="theme-meta">
+                  <div class="theme-title">Nord Frost</div>
+                  <div class="theme-desc">Cool arctic grey · Frost cyan</div>
+                </div>
+                <span class="theme-check">✓</span>
+              </div>
+
+              <!-- Evergreen -->
+              <div class="theme-tile" data-theme-id="forest">
+                <div class="theme-swatch" style="background: #0a1410; border: 1px solid rgba(52,211,153,0.28);">
                   <span class="swatch-accent" style="background: #34d399;"></span>
                 </div>
                 <div class="theme-meta">
-                  <div class="theme-title">Nordic Forest</div>
-                  <div class="theme-desc">Deep pine & mint · Organic calm</div>
+                  <div class="theme-title">Evergreen</div>
+                  <div class="theme-desc">Botanical dark · Emerald mint</div>
                 </div>
                 <span class="theme-check">✓</span>
               </div>
 
-              <!-- Amber -->
-              <div class="theme-tile" data-theme-id="amber">
-                <div class="theme-swatch" style="background: #0e0a08; border: 1px solid #f59e0b;">
-                  <span class="swatch-accent" style="background: #f59e0b;"></span>
+              <!-- Warm Paper -->
+              <div class="theme-tile" data-theme-id="sepia">
+                <div class="theme-swatch" style="background: #f6f1e7; border: 1px solid rgba(146,64,14,0.22);">
+                  <span class="swatch-accent" style="background: #b45309;"></span>
                 </div>
                 <div class="theme-meta">
-                  <div class="theme-title">Warm Amber</div>
-                  <div class="theme-desc">Espresso & warm copper · Cozy study</div>
+                  <div class="theme-title">Warm Paper</div>
+                  <div class="theme-desc">Cream parchment · Easy on eyes</div>
                 </div>
                 <span class="theme-check">✓</span>
               </div>
-
-              <!-- Iris -->
-              <div class="theme-tile" data-theme-id="iris">
-                <div class="theme-swatch" style="background: #0e0c18; border: 1px solid #a78bfa;">
-                  <span class="swatch-accent" style="background: #a78bfa;"></span>
-                </div>
-                <div class="theme-meta">
-                  <div class="theme-title">Classic Iris</div>
-                  <div class="theme-desc">Refined dusk & lavender purple</div>
-                </div>
-                <span class="theme-check">✓</span>
-              </div>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="settings-toggle-row">
-              <div>
-                <strong>Ambient Background Lighting</strong>
-                <div class="subtle">Soft blurred glow along screen edges. Turn off for a flat minimal aesthetic.</div>
-              </div>
-              <label class="switch-toggle" title="Toggle ambient lighting">
-                <input id="toggle-ambient-glow" type="checkbox" checked>
-                <span class="slider"></span>
-              </label>
             </div>
           </div>
 
-          <!-- CARD 2: PESU ACADEMY ACCOUNT -->
+          <!-- CARD 2: AI ASSISTANT & API KEYS -->
+          <div class="personal-panel glass settings-card" id="settings-ai-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>AI Slides Assistant &amp; API Keys</h2>
+                <div class="subtle">Use Gemini, Claude, GPT, or local Ollama (no key required) to query your slides.</div>
+              </div>
+              <span id="settings-ai-badge" class="badge-chip">Not Configured</span>
+            </div>
+
+            <div class="ai-settings-form">
+              <div class="form-grid-2">
+                <label class="form-label">AI Provider
+                  <select id="ai-provider-select" class="search-box-input-full">
+                    <option value="gemini">Google Gemini</option>
+                    <option value="claude">Anthropic Claude</option>
+                    <option value="openai">OpenAI GPT</option>
+                    <option value="custom">Other (OpenAI-Compatible: Groq / OpenRouter / DeepSeek / Ollama)</option>
+                  </select>
+                </label>
+
+                <label class="form-label">Model
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <select id="ai-model-select" class="search-box-input-full" style="flex:1;"></select>
+                    <button type="button" id="btn-fetch-ai-models" class="action" title="Fetch live available models from this API key / endpoint">Refresh</button>
+                  </div>
+                </label>
+              </div>
+
+              <label id="ai-custom-model-wrap" class="form-label hidden">Custom Model ID
+                <input id="ai-custom-model-input" class="search-box-input-full" placeholder="e.g. gemini-2.5-pro, claude-sonnet-4-20250514, gpt-4o">
+              </label>
+
+              <div id="ai-base-url-wrap" class="hidden">
+                <label class="form-label">API Base URL (OpenAI-Compatible)
+                  <input id="ai-base-url-input" class="search-box-input-full" placeholder="https://api.groq.com/openai/v1">
+                </label>
+                <div class="ai-presets-row">
+                  <span class="subtle" style="font-size:11px;">Quick presets:</span>
+                  <button type="button" class="action-sm ai-preset-btn" data-url="https://api.groq.com/openai/v1" data-model="llama-3.3-70b-versatile">Groq</button>
+                  <button type="button" class="action-sm ai-preset-btn" data-url="https://openrouter.ai/api/v1" data-model="google/gemini-2.5-flash">OpenRouter</button>
+                  <button type="button" class="action-sm ai-preset-btn" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+                  <button type="button" class="action-sm ai-preset-btn" data-url="https://api.mistral.ai/v1" data-model="mistral-large-latest">Mistral</button>
+                  <button type="button" class="action-sm ai-preset-btn" data-url="http://localhost:11434/v1" data-model="llama3.2">Ollama (Local)</button>
+                </div>
+              </div>
+
+              <label class="form-label">API Key <span id="ai-key-saved-hint" class="subtle"></span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                  <input id="ai-api-key-input" type="password" class="search-box-input-full" style="flex:1;" placeholder="Enter API key (stored locally only)" autocomplete="off">
+                  <button type="button" id="btn-toggle-ai-key-vis" class="action">Show</button>
+                </div>
+              </label>
+              <div id="ai-provider-help" class="subtle" style="font-size:11px;"></div>
+
+              <div class="settings-btn-row">
+                <button type="button" id="btn-save-ai-settings" class="sync-button" style="width:auto; padding:9px 18px;">Save AI Settings</button>
+                <button type="button" id="btn-test-ai-settings" class="action">⚡ Test Connection</button>
+                <button type="button" id="btn-clear-ai-key" class="action-danger hidden">Remove Key</button>
+              </div>
+              <div id="ai-settings-status" class="subtle" style="font-size:12px;"></div>
+            </div>
+          </div>
+
+          <!-- CARD 3: PESU ACADEMY ACCOUNT -->
           <div class="personal-panel glass settings-card">
             <div class="settings-card-header">
               <div>
@@ -477,6 +683,7 @@
 
             <div class="settings-btn-row">
               <button id="btn-login-modal" class="sync-button" style="width: auto; padding: 9px 18px;">Connect Account</button>
+              <button id="btn-edit-profile-modal" class="action">✎ Edit Profile</button>
               <button id="btn-sync-all-settings" class="action">↻ Sync All Academic Data</button>
               <button id="btn-logout" class="action-danger hidden">Log Out</button>
             </div>
@@ -533,10 +740,28 @@
               </div>
             </div>
           </div>
+
+          <!-- CARD 4: TWO-WAY MAC <-> PHONE WI-FI SYNC -->
+          <div class="personal-panel glass settings-card">
+            <div class="settings-card-header">
+              <div>
+                <h2>Phone Two-Way Wi-Fi Sync</h2>
+                <div class="subtle">Merge assignments, pinned pages, sticky notes, ISA marks, attendance, AI keys, and PDF slides between your Mac and phone over local Wi-Fi — nothing gets overwritten.</div>
+              </div>
+              <span id="wifi-sync-badge" class="badge-safe">Active</span>
+            </div>
+            <div class="wifi-sync-url-row">
+              <div class="wifi-sync-url-box">
+                <span class="subtle" style="font-size:11px;">Local Wi-Fi Sync URL (auto-discovered on same Wi-Fi)</span>
+                <strong id="wifi-sync-url-text">Detecting…</strong>
+              </div>
+              <button id="btn-copy-wifi-url" class="action" type="button">Copy URL</button>
+              <button id="btn-refresh-wifi-info" class="action" type="button">↻ Refresh</button>
+            </div>
+            <div id="wifi-sync-summary" class="subtle" style="margin-top:8px; font-size:12px;">Checking local data…</div>
+          </div>
         </div>
       </div>
-
-      <div class="footer-note">Better PESU Academic Workspace</div>
     </main>
   </div>
 
@@ -549,12 +774,23 @@
       </div>
       <form id="form-login" class="modal-body">
         <p class="subtle">Your credentials are used locally to establish an authenticated session and are never sent to third-party servers.</p>
-        <label class="form-label">PRN / SRN / Username
-          <input id="login-username" class="search-box-input-full" placeholder="e.g. PES1UG22CS001" required>
-        </label>
-        <label class="form-label">Password
-          <input id="login-password" type="password" class="search-box-input-full" placeholder="••••••••••••" required>
-        </label>
+        <div id="login-credentials-section">
+          <label class="form-label">PRN / SRN / Username
+            <input id="login-username" class="search-box-input-full" placeholder="e.g. PES1UG22CS001" required>
+          </label>
+          <label class="form-label">Password
+            <input id="login-password" type="password" class="search-box-input-full" placeholder="••••••••••••" required>
+          </label>
+        </div>
+        <div id="login-otp-section" class="hidden">
+          <p id="login-otp-info" class="subtle" style="margin-bottom: 10px;">Enter the 4-digit OTP sent to your registered email/mobile.</p>
+          <label class="form-label">One-Time Password (OTP)
+            <input id="login-otp" type="text" inputmode="numeric" maxlength="6" class="search-box-input-full" placeholder="Enter OTP">
+          </label>
+          <div style="margin-top: 6px; text-align: right;">
+            <button type="button" id="btn-resend-otp" class="action" style="padding: 4px 10px; font-size: 11px;">Resend OTP</button>
+          </div>
+        </div>
         <div id="login-error" class="error-text hidden"></div>
         <div class="modal-footer">
           <button type="button" class="action" onclick="closeModal('modal-login')">Cancel</button>
@@ -568,13 +804,18 @@
   <div id="modal-attendance" class="modal-backdrop hidden">
     <div class="modal-dialog glass">
       <div class="modal-header">
-        <h3>Add / Edit Subject Attendance</h3>
+        <h3 id="modal-att-heading">Add / Edit Subject Attendance</h3>
         <button class="modal-close" onclick="closeModal('modal-attendance')">✕</button>
       </div>
       <form id="form-attendance" class="modal-body">
-        <label class="form-label">Subject Code
-          <input id="att-code" class="search-box-input-full" placeholder="e.g. UE25CS242A" required>
-        </label>
+        <div class="form-grid-2">
+          <label class="form-label">Subject Code
+            <input id="att-code" class="search-box-input-full" placeholder="e.g. UE25CS242A" required>
+          </label>
+          <label class="form-label">Semester
+            <input id="att-semester" class="search-box-input-full" placeholder="e.g. Sem-3">
+          </label>
+        </div>
         <label class="form-label">Subject Title
           <input id="att-title" class="search-box-input-full" placeholder="e.g. Operating System" required>
         </label>
@@ -592,6 +833,179 @@
         <div class="modal-footer">
           <button type="button" class="action" onclick="closeModal('modal-attendance')">Cancel</button>
           <button type="submit" class="sync-button" style="width: auto; padding: 10px 18px;">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ATTENDANCE WHAT-IF SIMULATOR MODAL -->
+  <div id="modal-att-sim" class="modal-backdrop hidden">
+    <div class="modal-dialog glass">
+      <div class="modal-header">
+        <h3 id="sim-att-title">Attendance What-If Simulator</h3>
+        <button class="modal-close" onclick="closeModal('modal-att-sim')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <label class="form-label">Current Attended
+            <input id="sim-attended" type="number" min="0" class="custom-input-sm">
+          </label>
+          <label class="form-label">Current Conducted
+            <input id="sim-conducted" type="number" min="0" class="custom-input-sm">
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label class="form-label">Future Attend (+)
+            <input id="sim-future-attend" type="number" min="0" value="0" class="custom-input-sm">
+          </label>
+          <label class="form-label">Future Miss / Bunk (+)
+            <input id="sim-future-bunk" type="number" min="0" value="1" class="custom-input-sm">
+          </label>
+        </div>
+        <label class="form-label">Target (%)
+          <input id="sim-target" type="number" min="1" max="100" value="75" class="custom-input-sm">
+        </label>
+        <div id="sim-result-box" class="settings-item-box" style="margin-top:4px;"></div>
+        <div class="modal-footer">
+          <button type="button" class="action" onclick="closeModal('modal-att-sim')">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TIMETABLE PERIOD MODAL -->
+  <div id="modal-timetable" class="modal-backdrop hidden">
+    <div class="modal-dialog glass">
+      <div class="modal-header">
+        <h3 id="modal-tt-heading">Add / Edit Period</h3>
+        <button class="modal-close" onclick="closeModal('modal-timetable')">✕</button>
+      </div>
+      <form id="form-timetable" class="modal-body">
+        <input type="hidden" id="tt-edit-id">
+        <div class="form-grid-2">
+          <label class="form-label">Day
+            <select id="tt-day" class="search-box-input-full">
+              <option value="0">Monday</option>
+              <option value="1">Tuesday</option>
+              <option value="2">Wednesday</option>
+              <option value="3">Thursday</option>
+              <option value="4">Friday</option>
+              <option value="5">Saturday</option>
+            </select>
+          </label>
+          <label class="form-label">Period Number
+            <input id="tt-period" type="number" min="1" max="12" value="1" class="custom-input-sm" required>
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label class="form-label">Subject Code
+            <input id="tt-code" class="search-box-input-full" placeholder="e.g. UE25CS242A">
+          </label>
+          <label class="form-label">Room / Lab
+            <input id="tt-room" class="search-box-input-full" placeholder="e.g. MRD 302">
+          </label>
+        </div>
+        <label class="form-label">Subject Name
+          <input id="tt-name" class="search-box-input-full" placeholder="e.g. Operating Systems" required>
+        </label>
+        <div class="form-grid-2">
+          <label class="form-label">Start Time
+            <input id="tt-start" class="custom-input-sm" placeholder="e.g. 08:45 AM">
+          </label>
+          <label class="form-label">End Time
+            <input id="tt-end" class="custom-input-sm" placeholder="e.g. 09:40 AM">
+          </label>
+        </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--text-subtle);">
+          <input id="tt-is-lab" type="checkbox"> Mark as Lab / Practical
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="action" onclick="closeModal('modal-timetable')">Cancel</button>
+          <button type="submit" class="sync-button" style="width: auto; padding: 10px 18px;">Save Period</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- EDIT ASSIGNMENT MODAL -->
+  <div id="modal-assignment-edit" class="modal-backdrop hidden">
+    <div class="modal-dialog glass">
+      <div class="modal-header">
+        <h3>Edit Assignment</h3>
+        <button class="modal-close" onclick="closeModal('modal-assignment-edit')">✕</button>
+      </div>
+      <form id="form-assignment-edit" class="modal-body">
+        <input type="hidden" id="asg-edit-id">
+        <label class="form-label">Title
+          <input id="asg-edit-title" class="search-box-input-full" required maxlength="140">
+        </label>
+        <label class="form-label">Subject
+          <input id="asg-edit-subject" class="search-box-input-full" required>
+        </label>
+        <div class="form-grid-2">
+          <label class="form-label">Due Date
+            <input id="asg-edit-date" type="date" class="custom-input-sm" required>
+          </label>
+          <label class="form-label">Priority
+            <select id="asg-edit-priority" class="search-box-input-full">
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </label>
+        </div>
+        <label class="form-label">Notes
+          <textarea id="asg-edit-notes" class="search-box-input-full" rows="2" maxlength="300"></textarea>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="action" onclick="closeModal('modal-assignment-edit')">Cancel</button>
+          <button type="submit" class="sync-button" style="width: auto; padding: 10px 18px;">Update</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- EDIT PROFILE MODAL -->
+  <div id="modal-profile" class="modal-backdrop hidden">
+    <div class="modal-dialog glass">
+      <div class="modal-header">
+        <h3>Edit Student Profile</h3>
+        <button class="modal-close" onclick="closeModal('modal-profile')">✕</button>
+      </div>
+      <form id="form-profile" class="modal-body">
+        <label class="form-label">Full Name
+          <input id="prof-edit-name" class="search-box-input-full" placeholder="Student Name" required>
+        </label>
+        <div class="form-grid-2">
+          <label class="form-label">SRN / Roll
+            <input id="prof-edit-srn" class="search-box-input-full" placeholder="PES1UG24CS001">
+          </label>
+          <label class="form-label">PRN
+            <input id="prof-edit-prn" class="search-box-input-full" placeholder="PES1202400001">
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label class="form-label">Semester
+            <input id="prof-edit-semester" class="search-box-input-full" placeholder="Sem-3">
+          </label>
+          <label class="form-label">Section
+            <input id="prof-edit-section" class="search-box-input-full" placeholder="A">
+          </label>
+        </div>
+        <label class="form-label">Branch / Program
+          <input id="prof-edit-branch" class="search-box-input-full" placeholder="Computer Science and Engineering">
+        </label>
+        <div class="form-grid-2">
+          <label class="form-label">Campus
+            <input id="prof-edit-campus" class="search-box-input-full" placeholder="PES University (Ring Road)">
+          </label>
+          <label class="form-label">Email
+            <input id="prof-edit-email" type="email" class="search-box-input-full" placeholder="student@pesu.pes.edu">
+          </label>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="action" onclick="closeModal('modal-profile')">Cancel</button>
+          <button type="submit" class="sync-button" style="width: auto; padding: 10px 18px;">Save Profile</button>
         </div>
       </form>
     </div>
@@ -615,7 +1029,80 @@
     </div>
   </div>
 
+  <!-- IN-APP CONFIRMATION DIALOG -->
+  <div id="modal-confirm" class="modal-backdrop hidden">
+    <div class="modal-dialog glass" style="width: 380px;">
+      <div class="modal-header">
+        <h3 id="confirm-title">Confirm Action</h3>
+        <button id="confirm-close-btn" class="modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-message" class="subtle" style="font-size: 13px; line-height: 1.5; color: var(--text-main);"></p>
+        <div class="modal-footer">
+          <button type="button" id="confirm-cancel-btn" class="action">Cancel</button>
+          <button type="button" id="confirm-ok-btn" class="sync-button" style="width: auto; padding: 8px 16px;">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IMAGE LIGHTBOX MODAL -->
+  <div id="modal-image-preview" class="modal-backdrop hidden">
+    <div class="modal-dialog modal-image-dialog">
+      <div class="modal-header">
+        <h3 id="image-preview-caption">Visual Preview</h3>
+        <button class="modal-close" type="button" onclick="closeModal('modal-image-preview')">✕</button>
+      </div>
+      <div class="modal-image-body">
+        <img id="image-preview-img" src="" alt="Visual preview">
+      </div>
+    </div>
+  </div>
+
+  <!-- INTERACTIVE QUIZ & FLASHCARDS MODAL -->
+  <div id="modal-study-set" class="modal-backdrop hidden">
+    <div class="modal-dialog glass study-set-dialog">
+      <div class="modal-header">
+        <h3 id="study-set-heading">Quiz &amp; Flashcards</h3>
+        <button class="modal-close" type="button" onclick="closeModal('modal-study-set')">✕</button>
+      </div>
+      <div class="modal-body study-set-body">
+        <div id="study-set-setup" class="study-set-setup">
+          <div class="study-set-controls-row">
+            <select id="study-set-mode" class="ai-scope-pill">
+              <option value="flashcards">Flashcards (Flip &amp; Recall)</option>
+              <option value="quiz">Practice Quiz (MCQ / 2m / 4m)</option>
+            </select>
+            <select id="study-set-qtype" class="ai-scope-pill hidden">
+              <option value="mixed">Mixed (MCQ + 2m + 4m)</option>
+              <option value="mcq">MCQs Only (1m)</option>
+              <option value="2-mark">2-Mark Short</option>
+              <option value="4-mark">4-Mark Long</option>
+            </select>
+            <select id="study-set-count" class="ai-scope-pill">
+              <option value="5">5 Items</option>
+              <option value="8" selected>8 Items</option>
+              <option value="12">12 Items</option>
+            </select>
+            <label id="study-set-timer-wrap" class="study-set-timer-toggle hidden">
+              <input id="study-set-timed" type="checkbox"> Timed (45s/q)
+            </label>
+          </div>
+          <div id="study-set-missed-bar" class="study-set-missed-bar hidden"></div>
+          <div class="study-set-gen-row">
+            <button id="btn-generate-study-set" class="sync-button" type="button" style="width:auto; padding:8px 18px;">✦ Generate Now</button>
+            <button id="btn-drill-missed-topics" class="action hidden" type="button">↻ Drill Missed Topics</button>
+          </div>
+        </div>
+        <div id="study-set-stage" class="study-set-stage hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-APP TOAST NOTIFICATIONS -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
   <script src="/static/vendor/pdfjs/pdf.min.js"></script>
-  <script src="/static/app.js?v=20261111_2"></script>
+  <script src="/static/app.js?v=20261218_6"></script>
 </body>
 </html>

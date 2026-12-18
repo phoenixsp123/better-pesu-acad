@@ -34,6 +34,7 @@ hiddenimports = [
     'backend.academic.grades',
     'backend.academic.planner',
     'backend.academic.provider',
+    'backend.ai_assistant',
     'backend.jobs.sync_manager',
     'backend.jobs.downloader_engine',
     'backend.jobs.converter_engine',
@@ -115,5 +116,7 @@ if sys.platform == 'darwin':
             'CFBundleVersion': '2.0.0',
             'NSHighResolutionCapable': 'True',
             'NSRequiresAquaSystemAppearance': 'False',
+            'NSMicrophoneUsageDescription': 'Better PESU Acad uses the microphone so you can speak questions to the Study AI assistant.',
+            'NSSpeechRecognitionUsageDescription': 'Better PESU Acad uses speech recognition to convert your spoken questions into text.',
         },
     )

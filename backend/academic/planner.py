@@ -84,6 +84,26 @@ class AcademicPlanner:
             "notes": notes
         }
 
+    def update_assignment(
+        self,
+        assignment_id: str,
+        title: str,
+        subject: str,
+        due_date: str,
+        priority: str = "medium",
+        status: Optional[str] = None,
+        notes: str = ""
+    ) -> bool:
+        return self.db.update_assignment(
+            assignment_id=assignment_id,
+            title=title.strip(),
+            subject=subject.strip(),
+            due_date=due_date.strip(),
+            priority=priority,
+            status=status,
+            notes=notes.strip(),
+        )
+
     def toggle_assignment(self, assignment_id: str, completed: bool) -> None:
         self.db.update_assignment_status(assignment_id, completed)
 
