@@ -228,12 +228,17 @@ def test_timetable_sync_unauthenticated(test_client):
     assert sync_res.status_code == 401
 
 
-def test_file_serving_and_actions(test_client):
+def test_file_serving_and_actions(test_client, monkeypatch):
+    from unittest.mock import MagicMock
+
     client, cfg = test_client
     # Create sample slide PDF in slides_dir
     slide_file = cfg.slides_dir / "Sem-3" / "OS" / "sample.pdf"
     slide_file.parent.mkdir(parents=True, exist_ok=True)
     slide_file.write_bytes(b"%PDF-1.4 sample content")
+
+    popen_mock = MagicMock()
+    monkeypatch.setattr("subprocess.Popen", popen_mock)
 
     # Serve file
     res = client.get("/files/Sem-3/OS/sample.pdf")
@@ -245,7 +250,7 @@ def test_file_serving_and_actions(test_client):
     assert res_dl.status_code == 200
     assert "attachment" in res_dl.headers.get("Content-Disposition", "")
 
-    # Open native (file exists)
+    # Open native (file exists) — mocked so tests never launch Preview/Explorer on host OS
     res_open = client.post("/api/files/open-native", json={"path": "Sem-3/OS/sample.pdf"})
     assert res_open.status_code == 200
     assert res_open.get_json()["success"] is True
@@ -254,6 +259,7 @@ def test_file_serving_and_actions(test_client):
     res_rev = client.post("/api/files/reveal-in-finder", json={"path": "Sem-3/OS/sample.pdf"})
     assert res_rev.status_code == 200
     assert res_rev.get_json()["success"] is True
+    assert popen_mock.call_count == 2
 
     # Nonexistent file handling
     res_non = client.post("/api/files/open-native", json={"path": "Sem-3/OS/nonexistent.pdf"})
